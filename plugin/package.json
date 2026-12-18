@@ -1,6 +1,6 @@
 {
   "name": "opencode-fine.search",
-  "version": "1.2.3",
+  "version": "1.2.4",
   "description": "OpenCode 会话全文检索插件：旁路 FTS5 索引 + Desktop GUI / TUI 入口",
   "type": "module",
   "license": "MIT",

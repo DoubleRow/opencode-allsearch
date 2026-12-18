@@ -4,6 +4,28 @@
 新增能力走 MINOR，破坏性变更走 MAJOR。每个正式版本发布时同步更新 `package.json` 与 `plugin/package.json`
 的 `version`，并把「未发布」段落切成带日期的版本标题。条目按 `新增 / 变更 / 修复 / 移除 / 性能 / 文档` 归类。
 
+## 1.2.4 — 2026-12-18
+
+性能修复：搜索响应不再等待后台同步，并收敛重复 sidecar。检索逻辑、排序、片段格式未变。
+
+### 修复
+
+- **搜索不再被同步阻塞**：常驻 sidecar（`--serve`）遇到过期索引时先按现有数据应答，
+  同步排到响应之后后台执行；CLI 单次命令保留「先同步再查」，脚本验收拿到最新结果。
+- **取消排队中的旧查询**：GUI 浮层与 TUI 搜索传入 `AbortSignal`；sidecar 转发 `cancel`，
+  worker 搜索串行排队并跳过尚未开始的已取消请求（已进入 SQLite 的查询无法中断）。
+- **多 location 共用 sidecar**：宿主按项目 location 多次加载插件，原来每个实例各起一个
+  `worker.mjs --serve`；现改为进程内引用计数共享同一 worker，最后一个引用释放后空闲
+  5 分钟回收（`OC_SEARCH_SIDECAR_IDLE_MS` 可调）。
+- **事件订阅显式传 `types`**：只订阅 `session.execution.succeeded` / `session.idle` /
+  `session.created` / `session.deleted`，不再接收全部事件流。
+- 新增 5 项回归测试（后台同步、CLI 兼容、队列取消、共享引用与空闲回收）。
+
+### 说明
+
+- 本版本为止血：1–2 字查询仍走 LIKE 全表扫描，冷盘慢的问题留待下一阶段二元组索引解决。
+- 同一 OpenCode 服务进程内共享一个 sidecar；多个独立 server 进程仍各有一个。
+
 ## 1.2.3 — 2026-12-10
 
 版本维护，无功能变更：仅 SDK 版本对齐。检索逻辑、排序、片段格式一律未变。
