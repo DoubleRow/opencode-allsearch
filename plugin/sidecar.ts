@@ -1,0 +1,363 @@
+/**
+ * Node sidecar 进程管理与进程内共享引用。
+ *
+ * OpenCode 按 location 多次加载同一插件；worker 必须每个宿主进程只留一份，
+ * 否则每个 location 都会各起一个 Node 子进程并各自同步/握索引句柄。
+ */
+
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { accessSync, constants } from "node:fs";
+import { homedir } from "node:os";
+import { delimiter, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const WORKER_PATH = fileURLToPath(new URL("./worker.mjs", import.meta.url));
+
+/** 单次 RPC 上限：sidecar 挂起时不能让调用方无限等待。 */
+const CALL_TIMEOUT_MS = 30_000;
+
+export class SidecarError extends Error {
+  readonly code: string;
+
+  constructor(message: string, code = "internal") {
+    super(message);
+    this.name = "SidecarError";
+    this.code = code;
+  }
+}
+
+function isExecutable(path: string): boolean {
+  try {
+    accessSync(path, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function resolveNode(): string {
+  const explicit = process.env.OC_SEARCH_NODE;
+  if (explicit) return explicit;
+
+  const names = process.platform === "win32" ? ["node.exe"] : ["node"];
+  const pathDirs = (process.env.PATH || "").split(delimiter).filter(Boolean);
+  const candidates = [];
+  for (const dir of pathDirs) {
+    for (const name of names) candidates.push(join(dir, name));
+  }
+  candidates.push(
+    join(homedir(), ".local/bin/node"),
+    "/usr/local/bin/node",
+    "/usr/bin/node",
+    "/opt/homebrew/bin/node",
+  );
+
+  for (const candidate of candidates) {
+    if (isExecutable(candidate)) return candidate;
+  }
+
+  throw new SidecarError(
+    "找不到 node 可执行文件；请安装 Node.js，或设置 OC_SEARCH_NODE 指向 node 的绝对路径",
+    "node_missing",
+  );
+}
+
+type Pending = {
+  resolve: (value: unknown) => void;
+  reject: (error: Error) => void;
+  cleanup: () => void;
+  /** 该请求发给哪个子进程：旧进程的 close 不能误杀新进程上的在途请求。 */
+  child: ChildProcessWithoutNullStreams;
+};
+
+/** 一个常驻的 worker.mjs 子进程，行式 JSON-RPC。 */
+export class Sidecar {
+  #child: ChildProcessWithoutNullStreams | null = null;
+  #pending = new Map<number, Pending>();
+  #buffer = "";
+  #stderrTail = "";
+  #nextId = 1;
+
+  call<T>(
+    method: string,
+    params: Record<string, unknown>,
+    signal?: AbortSignal,
+    options?: { timeoutMs?: number },
+  ): Promise<T> {
+    if (signal?.aborted) {
+      return Promise.reject(new SidecarError("请求已取消", "aborted"));
+    }
+
+    let child: ChildProcessWithoutNullStreams;
+    try {
+      child = this.#ensure();
+    } catch (error) {
+      return Promise.reject(error);
+    }
+
+    const id = this.#nextId++;
+    const timeoutMs = Math.max(1, options?.timeoutMs ?? CALL_TIMEOUT_MS);
+    return new Promise<T>((resolve, reject) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+
+      const onAbort = () => {
+        const pending = this.#pending.get(id);
+        if (!pending) return;
+        this.#pending.delete(id);
+        pending.cleanup();
+        try {
+          if (child.exitCode === null && !child.killed) {
+            child.stdin.write(`${JSON.stringify({ cancel: id })}\n`);
+          }
+        } catch {
+          // 子进程可能已退出；本地请求仍按取消处理。
+        }
+        reject(new SidecarError("请求已取消", "aborted"));
+      };
+
+      const cleanup = () => {
+        if (timer !== undefined) clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+      };
+
+      this.#pending.set(id, {
+        resolve: (value) => {
+          cleanup();
+          resolve(value as T);
+        },
+        reject: (error) => {
+          cleanup();
+          reject(error);
+        },
+        cleanup,
+        child,
+      });
+
+      signal?.addEventListener("abort", onAbort, { once: true });
+
+      timer = setTimeout(() => {
+        if (!this.#pending.has(id)) return;
+        this.#abortHung(method);
+      }, timeoutMs);
+      timer.unref?.();
+
+      try {
+        child.stdin.write(`${JSON.stringify({ id, method, params })}\n`);
+      } catch (error) {
+        this.#pending.delete(id);
+        cleanup();
+        reject(
+          new SidecarError(
+            `写入 sidecar 失败: ${error instanceof Error ? error.message : String(error)}`,
+          ),
+        );
+      }
+    });
+  }
+
+  #ensure(): ChildProcessWithoutNullStreams {
+    if (this.#child && this.#child.exitCode === null && !this.#child.killed) {
+      return this.#child;
+    }
+
+    const node = resolveNode();
+    let child: ChildProcessWithoutNullStreams;
+    try {
+      child = spawn(node, [WORKER_PATH, "--serve"], {
+        stdio: ["pipe", "pipe", "pipe"],
+        env: { ...process.env },
+        cwd: process.cwd(),
+      });
+    } catch (error) {
+      throw new SidecarError(
+        `无法启动 sidecar: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+
+    this.#child = child;
+    this.#buffer = "";
+    this.#stderrTail = "";
+
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => this.#onData(chunk));
+
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (chunk: string) => {
+      this.#stderrTail = `${this.#stderrTail}${chunk}`.slice(-1200);
+      if (process.env.OC_SEARCH_VERBOSE === "1") process.stderr.write(chunk);
+    });
+
+    child.on("error", (error) => {
+      this.#failAll(new SidecarError(`sidecar 进程错误: ${error.message}`), child);
+    });
+    child.on("close", (code) => {
+      const detail = this.#stderrTail.trim();
+      this.#failAll(
+        new SidecarError(
+          `sidecar 已退出（code ${code ?? "null"}）${detail ? `: ${detail}` : ""}`,
+        ),
+        child,
+      );
+    });
+
+    return child;
+  }
+
+  #onData(chunk: string) {
+    this.#buffer += chunk;
+    while (true) {
+      const newline = this.#buffer.indexOf("\n");
+      if (newline < 0) return;
+      const line = this.#buffer.slice(0, newline).trim();
+      this.#buffer = this.#buffer.slice(newline + 1);
+      if (!line) continue;
+
+      let message: any;
+      try {
+        message = JSON.parse(line);
+      } catch {
+        continue;
+      }
+
+      const id = Number(message?.id);
+      const pending = this.#pending.get(id);
+      if (!pending) continue;
+      this.#pending.delete(id);
+
+      if (message.ok) {
+        pending.resolve(message.result);
+      } else {
+        pending.reject(
+          new SidecarError(
+            String(message?.error?.message || "sidecar 返回错误"),
+            String(message?.error?.code || "internal"),
+          ),
+        );
+      }
+    }
+  }
+
+  #failAll(error: Error, source?: ChildProcessWithoutNullStreams) {
+    const pending = [...this.#pending.entries()];
+    this.#pending.clear();
+    for (const [id, entry] of pending) {
+      // 旧进程的 close/error 只清理它自己在途的请求，别误杀新进程上的。
+      if (source && entry.child !== source) continue;
+      this.#pending.delete(id);
+      entry.reject(error);
+    }
+    // 旧进程的 close 事件不能清掉后来新建的子进程。
+    if (!source || this.#child === source) this.#child = null;
+  }
+
+  /** 超时视为 sidecar 挂起：终止进程并让下一次调用重新拉起，避免后续请求全部堵死。 */
+  #abortHung(method: string) {
+    const reason = `sidecar 超过 ${Math.round(CALL_TIMEOUT_MS / 1000)}s 未响应（${method}），已终止并将在下次调用时重建`;
+    const child = this.#child;
+    this.#child = null;
+    this.#failAll(new SidecarError(reason, "timeout"), child ?? undefined);
+    if (!child) return;
+    try {
+      child.stdin.end();
+    } catch {
+      // 进程可能已退出。
+    }
+    try {
+      child.kill("SIGKILL");
+    } catch {
+      // 忽略。
+    }
+  }
+
+  dispose() {
+    const child = this.#child;
+    this.#child = null;
+    this.#failAll(new SidecarError("sidecar 已关闭", "closed"));
+    if (!child) return;
+    try {
+      child.stdin.end();
+    } catch {
+      // 进程可能已退出。
+    }
+    try {
+      child.kill("SIGTERM");
+    } catch {
+      // 忽略。
+    }
+    const timer = setTimeout(() => {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // 忽略。
+      }
+    }, 2000);
+    timer.unref?.();
+  }
+}
+
+const SHARED_SIDECAR_KEY = Symbol.for("opencode-fine.search.sidecar.v1");
+const DEFAULT_SIDECAR_IDLE_MS = 5 * 60_000;
+
+export interface SharedSidecar {
+  sidecar: Sidecar;
+  refs: number;
+  idleTimer?: ReturnType<typeof setTimeout>;
+}
+
+function sidecarStore(): Record<symbol, SharedSidecar | undefined> {
+  return globalThis as unknown as Record<symbol, SharedSidecar | undefined>;
+}
+
+function sidecarIdleMs(): number {
+  const raw = process.env.OC_SEARCH_SIDECAR_IDLE_MS;
+  if (raw === undefined || raw === "") return DEFAULT_SIDECAR_IDLE_MS;
+  const value = Number(raw);
+  return Number.isFinite(value) && value >= 0 ? value : DEFAULT_SIDECAR_IDLE_MS;
+}
+
+/** 取一个共享引用；所有 location 的 RPC 复用同一 worker 与同一份索引句柄。 */
+export function acquireSidecar(): SharedSidecar {
+  const store = sidecarStore();
+  let shared = store[SHARED_SIDECAR_KEY];
+  if (shared) {
+    shared.refs += 1;
+    if (shared.idleTimer) {
+      clearTimeout(shared.idleTimer);
+      shared.idleTimer = undefined;
+    }
+    return shared;
+  }
+  shared = { sidecar: new Sidecar(), refs: 1 };
+  store[SHARED_SIDECAR_KEY] = shared;
+  return shared;
+}
+
+function disposeSharedSidecar(shared: SharedSidecar): void {
+  const store = sidecarStore();
+  if (shared.idleTimer) {
+    clearTimeout(shared.idleTimer);
+    shared.idleTimer = undefined;
+  }
+  if (store[SHARED_SIDECAR_KEY] === shared) delete store[SHARED_SIDECAR_KEY];
+  shared.sidecar.dispose();
+}
+
+/**
+ * 释放共享引用。最后一个 location 卸载后先保留短暂空闲期，避免项目切换
+ * 反复重建 Node worker；宿主退出时子进程随 stdin 关闭自然结束。
+ */
+export function releaseSidecar(shared: SharedSidecar): void {
+  if (shared.refs > 0) shared.refs -= 1;
+  if (shared.refs > 0) return;
+  const idleMs = sidecarIdleMs();
+  if (idleMs === 0) {
+    disposeSharedSidecar(shared);
+    return;
+  }
+  if (shared.idleTimer) clearTimeout(shared.idleTimer);
+  shared.idleTimer = setTimeout(() => {
+    shared.idleTimer = undefined;
+    if (shared.refs === 0) disposeSharedSidecar(shared);
+  }, idleMs);
+  shared.idleTimer.unref?.();
+}

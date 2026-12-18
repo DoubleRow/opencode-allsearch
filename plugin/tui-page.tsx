@@ -176,11 +176,14 @@ export function FineSearchPage(props: FineSearchPageProps) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let previewTimer: ReturnType<typeof setTimeout> | undefined;
   let measureTimer: ReturnType<typeof setTimeout> | undefined;
+  let searchController: AbortController | undefined;
 
   onCleanup(() => {
     if (timer !== undefined) clearTimeout(timer);
     if (previewTimer !== undefined) clearTimeout(previewTimer);
     if (measureTimer !== undefined) clearTimeout(measureTimer);
+    searchController?.abort();
+    searchController = undefined;
     snapshot = {
       query: query(),
       filter: filter(),
@@ -249,15 +252,21 @@ export function FineSearchPage(props: FineSearchPageProps) {
       return;
     }
     const mine = searchLane.begin();
+    searchController?.abort();
+    const controller = new AbortController();
+    searchController = controller;
     setBusy(true);
     try {
-      const result = (await rpc().search({
-        query: text,
-        limit: SEARCH_LIMIT,
-        includeReasoning: true,
-        includeTools: true,
-      })) as { mode: string; candidates: number; items: SearchOutputItem[] };
-      if (!searchLane.isCurrent(mine)) return;
+      const result = (await rpc().search(
+        {
+          query: text,
+          limit: SEARCH_LIMIT,
+          includeReasoning: true,
+          includeTools: true,
+        },
+        { signal: controller.signal },
+      )) as { mode: string; candidates: number; items: SearchOutputItem[] };
+      if (!searchLane.isCurrent(mine) || controller.signal.aborted) return;
       setItems(result.items);
       setInfoLine(
         `模式 ${result.mode} · 候选 ${result.candidates} · 返回 ${result.items.length} · 筛选 ${filterLabel(filter())}`,
@@ -277,12 +286,12 @@ export function FineSearchPage(props: FineSearchPageProps) {
         if (hit) void loadStreamInitial(hit);
       }
     } catch (error) {
-      if (!searchLane.isCurrent(mine)) return;
+      if (!searchLane.isCurrent(mine) || controller.signal.aborted) return;
       setItems([]);
       applySelection(-1);
       setErrorLine(`搜索失败：${errorText(error) || "未知错误"}`);
     } finally {
-      if (searchLane.isCurrent(mine)) setBusy(false);
+      if (!controller.signal.aborted && searchLane.isCurrent(mine)) setBusy(false);
     }
   }
 

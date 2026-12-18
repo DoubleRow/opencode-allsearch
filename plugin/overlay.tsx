@@ -225,6 +225,7 @@ export function SearchOverlay(props: SearchOverlayProps) {
   let measureTimer: ReturnType<typeof setTimeout> | undefined;
   /** 打开浮层后的补测定时器：侧栏展开动画不会逐帧发事件。 */
   let openTimer: ReturnType<typeof setTimeout> | undefined;
+  let searchController: AbortController | undefined;
   let panelObserver: ResizeObserver | undefined;
   let observedPanel: HTMLElement | null = null;
   let searchToken = 0;
@@ -367,12 +368,14 @@ export function SearchOverlay(props: SearchOverlayProps) {
     }
   }
 
-  // 输入 100ms 防抖；旧请求用序号丢弃。
+  // 输入 100ms 防抖；新输入直接取消旧 RPC，避免旧查询继续排队占用 sidecar。
   createEffect(
     on(query, (value) => {
       const text = value.trim();
       const token = ++searchToken;
       clearTimeout(searchTimer);
+      searchController?.abort();
+      searchController = undefined;
       if (!text) {
         setRaw([]);
         setSearchState("idle");
@@ -384,20 +387,25 @@ export function SearchOverlay(props: SearchOverlayProps) {
       setSearchError("");
       searchTimer = setTimeout(() => {
         void (async () => {
+          const controller = new AbortController();
+          searchController = controller;
           try {
-            const result = (await props.ctx.client.rpc(SearchRpc).search({
-              query: text,
-              limit: SEARCH_LIMIT,
-              includeReasoning: true,
-              includeTools: true,
-            })) as SearchOutput;
-            if (token !== searchToken) return;
+            const result = (await props.ctx.client.rpc(SearchRpc).search(
+              {
+                query: text,
+                limit: SEARCH_LIMIT,
+                includeReasoning: true,
+                includeTools: true,
+              },
+              { signal: controller.signal },
+            )) as SearchOutput;
+            if (token !== searchToken || controller.signal.aborted) return;
             if (!result || !Array.isArray(result.items)) throw new Error("搜索结果格式异常");
             setRaw(result.items);
             setSearchState("ready");
             setActive(0);
           } catch (error) {
-            if (token !== searchToken) return;
+            if (token !== searchToken || controller.signal.aborted) return;
             setRaw([]);
             setSearchState("error");
             setSearchError(errorText(error) || "搜索失败");
@@ -531,6 +539,8 @@ export function SearchOverlay(props: SearchOverlayProps) {
     clearTimeout(selectTimer);
     clearTimeout(measureTimer);
     clearTimeout(openTimer);
+    searchController?.abort();
+    searchController = undefined;
     panelObserver?.disconnect();
   });
 

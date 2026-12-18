@@ -73,6 +73,14 @@ let sigCache = { sig: "" };
 let countsCache = null;
 let genCache = null;
 
+/**
+ * 常驻 sidecar 模式：查询只读现有索引，过期同步在响应后后台跑，不阻塞检索。
+ * CLI 单次命令保持「先同步再查」的旧语义，脚本/验收拿到的仍是最新结果。
+ */
+const DEFER_BACKGROUND_SYNC =
+  process.argv[2] === "--serve" || process.argv[2] === "serve";
+let backgroundSyncTimer = null;
+
 function log(message) {
   if (process.env.OC_SEARCH_VERBOSE === "1") {
     process.stderr.write(`${message}\n`);
@@ -424,6 +432,24 @@ export function sync() {
 /** 让出事件循环一轮，让排在后面的搜索/状态请求先跑。 */
 function yieldLoop() {
   return new Promise((resolve) => setImmediate(resolve));
+}
+
+/**
+ * 把过期同步排到当前响应之后执行；不阻塞查询，也不重复排队。
+ * 失败只写 stderr，不打断检索（旧索引仍可用，下次请求/事件会再试）。
+ */
+function scheduleBackgroundSync(delay = 0) {
+  if (syncInFlight || backgroundSyncTimer) return;
+  backgroundSyncTimer = setTimeout(() => {
+    backgroundSyncTimer = null;
+    if (syncInFlight) return;
+    void sync().catch((error) => {
+      process.stderr.write(
+        `oc-search 后台同步失败: ${error instanceof Error ? error.message : String(error)}\n`,
+      );
+    });
+  }, delay);
+  backgroundSyncTimer.unref?.();
 }
 
 async function runSync() {
@@ -892,13 +918,25 @@ async function ensureFresh(options = {}) {
     const lastSyncAt = Number(getMeta(db, "last_sync_at")) || 0;
     const segments = countsCache?.segments ?? indexCounts(db).segments;
     if (segments === 0 || lastSyncAt === 0) return sync();
-    if (now - lastSyncAt > SYNC_INTERVAL_MS) return sync();
+    if (now - lastSyncAt > SYNC_INTERVAL_MS) {
+      if (DEFER_BACKGROUND_SYNC) {
+        scheduleBackgroundSync();
+        return null;
+      }
+      return sync();
+    }
     return null;
   } catch {
     // 索引句柄打不开时退回完整状态检查，让 sync/重建路径给出明确错误。
     const state = status({ withPartRows: false });
     if (!state.ready) return sync();
-    if (now - (state.lastSyncAt || 0) > SYNC_INTERVAL_MS) return sync();
+    if (now - (state.lastSyncAt || 0) > SYNC_INTERVAL_MS) {
+      if (DEFER_BACKGROUND_SYNC) {
+        scheduleBackgroundSync();
+        return null;
+      }
+      return sync();
+    }
     return null;
   }
 }
@@ -1355,11 +1393,65 @@ async function handleRequest(request) {
   }
 }
 
+function writeRpcResult(id, result) {
+  process.stdout.write(`${JSON.stringify({ id: id ?? null, ok: true, result })}\n`);
+}
+
+function writeRpcError(id, error) {
+  process.stdout.write(
+    `${JSON.stringify({
+      id: id ?? null,
+      ok: false,
+      error: {
+        code: error?.code || "internal",
+        message:
+          error instanceof Error
+            ? error.message
+            : typeof error?.message === "string"
+              ? error.message
+              : String(error),
+      },
+    })}\n`,
+  );
+}
+
 async function serve() {
   const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
   process.stderr.write(`oc-search sidecar 就绪，索引 ${INDEX_PATH}\n`);
 
   let inFlight = 0;
+  /** 搜索串行执行；取消可跳过尚未开始的旧查询，避免打字过程中旧扫描排队占满磁盘。 */
+  const searchQueue = [];
+  let searchPumpRunning = false;
+
+  async function runRequest(request) {
+    try {
+      const result = await handleRequest(request);
+      writeRpcResult(request.id, result);
+    } catch (error) {
+      writeRpcError(request.id, error);
+    } finally {
+      inFlight -= 1;
+    }
+  }
+
+  async function pumpSearchQueue() {
+    if (searchPumpRunning) return;
+    searchPumpRunning = true;
+    try {
+      while (searchQueue.length > 0) {
+        // 让同一批已到达的取消行先进入事件循环，再启动真正的 SQLite 扫描。
+        await yieldLoop();
+        const request = searchQueue.shift();
+        if (!request) break;
+        await runRequest(request);
+      }
+    } finally {
+      searchPumpRunning = false;
+      if (searchQueue.length > 0) void pumpSearchQueue();
+    }
+  }
+
   for await (const line of lines) {
     const text = line.trim();
     if (!text) continue;
@@ -1368,39 +1460,43 @@ async function serve() {
     try {
       request = JSON.parse(text);
     } catch {
-      process.stdout.write(
-        `${JSON.stringify({ id: null, ok: false, error: { code: "bad_json", message: "请求不是合法 JSON" } })}\n`,
-      );
+      writeRpcError(null, { code: "bad_json", message: "请求不是合法 JSON" });
+      continue;
+    }
+
+    // 插件 AbortSignal 取消：只把还在排队的同类搜索移除，已经进入 SQLite 的无法中断。
+    if (typeof request?.cancel === "number") {
+      const id = request.cancel;
+      const index = searchQueue.findIndex((queued) => queued.id === id);
+      if (index >= 0) {
+        const [queued] = searchQueue.splice(index, 1);
+        inFlight -= 1;
+        writeRpcError(queued.id, Object.assign(new Error("请求已取消"), { code: "aborted" }));
+      }
       continue;
     }
 
     inFlight += 1;
-    // 不串行 await：长同步期间批间让出事件循环，搜索/状态请求可以穿插应答。
-    // 响应按 id 匹配，乱序到达无碍；node 单线程保证单次写不交错。
-    void handleRequest(request)
-      .then((result) => {
-        process.stdout.write(`${JSON.stringify({ id: request.id ?? null, ok: true, result })}\n`);
-      })
-      .catch((error) => {
-        process.stdout.write(
-          `${JSON.stringify({
-            id: request.id ?? null,
-            ok: false,
-            error: {
-              code: error?.code || "internal",
-              message: error instanceof Error ? error.message : String(error),
-            },
-          })}\n`,
-        );
-      })
-      .finally(() => {
-        inFlight -= 1;
-      });
+    if (request?.method === "search") {
+      searchQueue.push(request);
+      void pumpSearchQueue();
+    } else {
+      // 不串行 await：长同步期间批间让出事件循环，搜索/状态请求可以穿插应答。
+      // 响应按 id 匹配，乱序到达无碍；node 单线程保证单次写不交错。
+      void runRequest(request);
+    }
   }
 
   // stdin 关闭后等在途请求收尾，别把还没写出的响应连人带库一起关掉。
   while (inFlight > 0) {
     await yieldLoop();
+  }
+  if (backgroundSyncTimer) {
+    clearTimeout(backgroundSyncTimer);
+    backgroundSyncTimer = null;
+  }
+  if (syncInFlight) {
+    await syncInFlight.catch(() => {});
   }
   closeIndex();
   return 0;
