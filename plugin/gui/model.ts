@@ -288,6 +288,90 @@ export function highlightParts(text: string, terms: readonly string[]): Highligh
   return parts.length ? parts : [{ text: source, hit: false }];
 }
 
+export interface OverlayLayoutInput {
+  viewportWidth: number;
+  viewportHeight: number;
+  /** 侧栏宽度；面板未显示时传 0。 */
+  panelWidth?: number;
+}
+
+export interface OverlayLayout {
+  viewportWidth: number;
+  viewportHeight: number;
+  panelWidth: number;
+  cardLeft: number;
+  cardWidth: number;
+  maxCardHeight: number;
+  listMaxHeight: number;
+}
+
+/**
+ * 浮层卡片落位（Psychoscript 没有 DOM 测量，用窗口宽高与右侧面板宽度计算）：
+ * 在剩余宽度里居中、最宽 720、右侧避让面板，卡片高度随内容但不超过窗口 74%。
+ */
+export function overlayLayout(input: OverlayLayoutInput): OverlayLayout {
+  const viewportWidth = Math.max(320, Math.round(Number(input.viewportWidth) || 0) || 1200);
+  const viewportHeight = Math.max(240, Math.round(Number(input.viewportHeight) || 0) || 800);
+  const panelWidth = Math.max(
+    0,
+    Math.min(Math.round(Number(input.panelWidth) || 0), viewportWidth - 240),
+  );
+  const available = Math.max(160, viewportWidth - panelWidth);
+  const maxWidth = 720;
+  const gap = 16;
+  const cardWidth = Math.max(200, Math.min(maxWidth, available - gap * 2, viewportWidth - 16));
+  const centered = Math.round((available - cardWidth) / 2);
+  const limit = Math.max(8, available - cardWidth - 8);
+  const cardLeft = Math.max(8, Math.min(centered, limit));
+  const maxCardHeight = Math.max(
+    180,
+    Math.min(760, Math.round(viewportHeight * 0.74), viewportHeight - 88),
+  );
+  const listMaxHeight = Math.max(80, maxCardHeight - 132);
+  return {
+    viewportWidth,
+    viewportHeight,
+    panelWidth,
+    cardLeft,
+    cardWidth,
+    maxCardHeight,
+    listMaxHeight,
+  };
+}
+
+/** 分页「加载更多」是否还有后续：offset 是已加载首项下标，loaded 是当前已合并条数。 */
+export function hasMoreAfter(offset: number, loaded: number, total: number): boolean {
+  const start = Math.max(0, Number(offset) || 0);
+  const count = Math.max(0, Number(loaded) || 0);
+  const size = Math.max(0, Number(total) || 0);
+  return start + count < size;
+}
+
+export interface StreamBlock {
+  messageId: string;
+  items: StreamItem[];
+}
+
+/** 相邻且同一 messageId 的片段合成一个消息块（回放按消息展示，不逐条铺卡片）。 */
+export function groupStreamItems(items: readonly StreamItem[]): StreamBlock[] {
+  const blocks: StreamBlock[] = [];
+  for (const item of items) {
+    const last = blocks[blocks.length - 1];
+    if (last && last.messageId === item.messageId) last.items.push(item);
+    else blocks.push({ messageId: item.messageId, items: [item] });
+  }
+  return blocks;
+}
+
+/** 消息块的主角色：用户 > 助手 > 第一条。 */
+export function blockKind(block: StreamBlock): string {
+  const primary =
+    block.items.find((item) => item.kind === "user") ??
+    block.items.find((item) => item.kind === "assistant") ??
+    block.items[0];
+  return primary?.kind ?? "assistant";
+}
+
 export function errorText(error: unknown): string {
   if (error === null || error === undefined) return "";
   if (typeof error === "string") return error;

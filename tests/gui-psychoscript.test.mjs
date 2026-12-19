@@ -4,15 +4,19 @@ import test from "node:test";
 
 import {
   FILTERS,
+  blockKind,
   clampIndex,
   collapseLines,
   filterItems,
   filterLabel,
   formatWhen,
+  groupStreamItems,
+  hasMoreAfter,
   highlightParts,
   kindLabel,
   mergeStreamItems,
   nextOffset,
+  overlayLayout,
   previewText,
   roleLabel,
   selectionFor,
@@ -154,4 +158,47 @@ test("回放分页合并与偏移", () => {
   assert.equal(nextOffset(40, 40, "before"), 0);
   assert.equal(nextOffset(80, 40, "before"), 40);
   assert.equal(nextOffset(40, 10, "after"), 50);
+});
+
+test("回放按消息分组、主角色与是否还有更后", () => {
+  const blocks = groupStreamItems([
+    streamItem({ segmentId: 1, messageId: "m1", kind: "reasoning", ts: 10 }),
+    streamItem({ segmentId: 2, messageId: "m1", kind: "assistant", ts: 11 }),
+    streamItem({ segmentId: 3, messageId: "m2", kind: "user", ts: 20 }),
+    streamItem({ segmentId: 4, messageId: "m2", kind: "assistant", ts: 21 }),
+    streamItem({ segmentId: 5, messageId: "m3", kind: "tool", ts: 30 }),
+  ]);
+  assert.deepEqual(
+    blocks.map((block) => block.messageId),
+    ["m1", "m2", "m3"],
+  );
+  assert.deepEqual(blocks[1].items.map((entry) => entry.segmentId), [3, 4]);
+  assert.equal(blockKind(blocks[0]), "assistant");
+  assert.equal(blockKind(blocks[1]), "user");
+  assert.equal(blockKind(blocks[2]), "tool");
+
+  assert.equal(hasMoreAfter(0, 40, 100), true);
+  assert.equal(hasMoreAfter(40, 60, 100), false);
+  assert.equal(hasMoreAfter(80, 20, 100), false);
+});
+
+test("浮层卡片避让右侧详情栏并限制最大高度", () => {
+  const wide = overlayLayout({ viewportWidth: 1600, viewportHeight: 1000, panelWidth: 480 });
+  assert.equal(wide.panelWidth, 480);
+  assert.equal(wide.cardWidth, 720);
+  assert.ok(wide.cardLeft >= 8);
+  assert.ok(wide.cardLeft + wide.cardWidth <= 1600 - 480);
+  assert.ok(wide.maxCardHeight <= 760);
+  assert.ok(wide.listMaxHeight > 0);
+
+  const narrow = overlayLayout({ viewportWidth: 800, viewportHeight: 600, panelWidth: 560 });
+  assert.equal(narrow.panelWidth, 560);
+  assert.ok(narrow.cardWidth <= 800 - 560 - 16);
+  assert.ok(narrow.cardLeft + narrow.cardWidth <= 800 - 560);
+  assert.ok(narrow.maxCardHeight <= 600 - 88);
+
+  // 未开详情栏时按整窗居中。
+  const full = overlayLayout({ viewportWidth: 1200, viewportHeight: 800, panelWidth: 0 });
+  assert.equal(full.cardLeft, Math.round((1200 - 720) / 2));
+  assert.equal(full.cardWidth, 720);
 });

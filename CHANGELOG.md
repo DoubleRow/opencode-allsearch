@@ -18,9 +18,9 @@ SolidJS GUI。检索逻辑、索引、排序、片段格式未变。
 - **入口**：标题栏「全文」按钮（`AddTitlebarItem`，`alwaysInTitlebar`）、命令面板
   「全文检索：搜索全部会话」（`mod+shift+g`）与「状态与自检」命令。
 - **非模态搜索浮层**：`window.overlay` 插槽 + `ui.*` 语义 token（无 CSS 注入）；
-  `ui.field` 输入（120ms 防抖调用 `search`，传 `Abort` 无关的序号丢弃过期响应）、
+  `ui.field` 输入（120ms 防抖调用 `search`，序号丢弃过期响应）、
   `ui.segmented` 类型筛选（全部 / 回答 / 工具 / 思考 / 提问）、`ui.virtualList` 结果列表、
-  `↑↓` 选择、`Enter` 打开命中会话、`Esc` 关闭，loading / error / empty 三态显式。
+  `↑↓` / 悬停选择（120ms 防抖预览）、`Esc` / 点击遮罩关闭，loading / error / empty 三态显式。
 - **详情面板**（`AddPanel "detail"`）：项目 / 时间 / 类型、标题、查询徽标、摘要
   （`LLM > 记忆 > 自动`）、原文默认 20 行可展开、命中高亮、上一条 / 下一条、
   `System.CopyText` 复制原文、`Tabs.Open` 打开会话；摘要与原文各有加载/错误/重试态。
@@ -28,8 +28,25 @@ SolidJS GUI。检索逻辑、索引、排序、片段格式未变。
   单条 2000 字截断可展开全文，返回预览。
 - RPC 通过 `Server.RpcAsync("opencode-fine.search", method, input)` 调用并解包
   `{ output }`（成功）与 `RpcError`（错误，展示到界面，不伪装空结果）。
-- 新增 `tests/gui-psychoscript.test.mjs` 5 项（清单/导出约束、筛选与步进、selection、
-  折叠/截断/高亮/标签、回放分页合并），测试总数 118 → **123**。
+- 新增 `tests/gui-psychoscript.test.mjs` 8 项（清单/导出约束、筛选与步进、selection、
+  折叠/截断/高亮/标签、回放分页合并、消息分组/主角色、浮层几何避让）与
+  `tests/gui-runtime.test.mjs` 2 项（宿主模拟下的浮层/预览/两段式 Enter/回放分页交互），
+  测试总数 118 → **127**。
+
+### 修复
+
+- 按旧 GUI 交互重写 Psychoscript GUI：浮层卡片按右侧详情栏宽度避让、遮罩让出详情栏
+  （可点击/滚动面板，点浮层外关闭）、悬停/键盘选中 120ms 防抖预览、`↑↓` 到首尾停住。
+- 结果点击 / `Enter` 恢复两段式：第一次在右侧展开只读回放并在命中处锚定，同一条再次
+  `Enter` / 点击才打开会话标签并关闭浮层；未选中会话（首页）直接打开。
+- 详情栏：摘要按会话缓存、同会话切换命中不重复请求，换会话/原文加载时保留旧内容淡化
+  过渡；上一条/下一条同步结果选中；关闭按钮/复制原文/空态与重试保持显式状态。
+- 只读回放：按消息分组渲染（不再逐片段平铺或暴露内部片段 id），用户/助手/思考/工具/
+  系统分样式；`ui.virtualList` 滚动锚定命中并保留加载更早后的位置与「加载更多」状态
+  （不再被更早页 `hasMore` 覆盖）；分页失败在面板内显式报错可重载；思考默认收起、
+  截断项展开全文/收起。
+- 修正旧实现中用 `ui.box` 叠放多行内容导致文字重叠的问题，统一垂直用 `ui.col`、
+  水平用 `ui.row`、`ui.box` 只用于分层/绝对定位。
 
 ### 变更
 
@@ -44,7 +61,7 @@ SolidJS GUI。检索逻辑、索引、排序、片段格式未变。
 
 ### 说明
 
-- 自动化门禁（`typecheck` / `typecheck:gui` / `lint` / `test` 123）通过；桌面端首次加载的
+- 自动化门禁（`typecheck` / `typecheck:gui` / `lint` / `test` 127）通过；桌面端首次加载的
   信任弹窗与交互验收需在 OpenCode 2.6.4 Desktop 由用户确认（运行中的 Desktop 会缓存旧
   package 导出，需重启应用或 Reload 插件）。
 
