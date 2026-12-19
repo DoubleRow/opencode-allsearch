@@ -3,7 +3,7 @@
 把 OpenCode 本地会话库变成**可检索的资产**：正文、工具输出、思考过程都能搜；
 不切页面，在当前会话里就能看另一个会话的全文。
 
-当前版本 **1.2.5**（2026-12-19）· 变更见 [CHANGELOG](./CHANGELOG.md) · [Releases](https://github.com/DoubleRow/opencode-fine.search/releases)
+当前版本 **1.3.0**（2026-12-19）· 变更见 [CHANGELOG](./CHANGELOG.md) · [Releases](https://github.com/DoubleRow/opencode-fine.search/releases)
 
 [![更好的opencode搜索演示封面](docs/media/opencode-search-cover.png)](https://www.bilibili.com/video/BV1pd4t6XErW/)
 
@@ -30,11 +30,10 @@
 
 | 入口 | 形态 | 适合 |
 | --- | --- | --- |
-| **GUI（Desktop）** | 暂缺（OpenCode 2.6 改 Psychoscript，计划 1.3.0 重写） | 桌面端入口，恢复后可用 |
+| **GUI（Desktop）** | 非模态搜索浮层 + 右侧详情栏（OpenCode 2.6 Psychoscript） | 桌面端日常使用，主界面不中断 |
 | **TUI（终端）** | 占满主内容区的两栏路由页 | 纯终端环境，键盘流操作 |
 
-> 现状：TUI（P2）已落地，自动化门禁 118 项测试全绿。OpenCode 2.6.x 不再加载旧 SolidJS
-> Desktop GUI，1.3.0 将以 Psychoscript 重写恢复；在此之前请用 TUI `/fs` 或 CLI。
+> 现状：GUI（Psychoscript）与 TUI 均已落地，自动化门禁 123 项测试全绿。
 > 语义检索（向量 lane）**尚未实现**，当前只有精确 / 模糊检索；视频片尾也做了标注。
 
 ## 特性
@@ -43,7 +42,7 @@
 - **精确优先**：FTS5 trigram（≥3 字符）+ 1–2 字符 `LIKE` 兜底，BM25 只负责排序。
 - **本地闭环**：旁路索引，只读源库，查询期零模型调用；索引可删可重建。
 - **只读回放**：命中会话整段分页加载，不写回源库。
-- **TUI / GUI 共用一套 RPC**：`search` / `read` / `summary` / `stream` / `status`（Desktop GUI 在 1.3.0 恢复）。
+- **GUI / TUI 共用一套 RPC**：`search` / `read` / `summary` / `stream` / `status`。
 - **CLI 保留**：脚本与验收可直接调用 `./bin/oc-search`。
 
 ## 设计原则
@@ -84,21 +83,45 @@ pnpm install      # 只有开发依赖；运行时依赖为 0（TUI 源码直载
 - `.` → server 插件（RPC 注册与事件同步）
 - `./rpc` → RPC 契约类型
 - `./tui` → 终端 TUI（源码直载，无需构建）
+- `./gui-experimental` → `gui/plugin.toml`（OpenCode 2.6 Psychoscript GUI，零构建源码）
 
-> 旧 `./gui-experimental`（legacy Electron `.cjs` GUI）已在 1.2.5 移除：OpenCode 2.6.0 起
-> Desktop 不再加载 legacy GUI，并会在日志中警告；新 Psychoscript GUI 计划在 1.3.0 提供。
+> OpenCode 2.6.x Desktop 首次加载本地插件时会要求确认来源与权限（本插件只申请
+> `server-rpc`）；改动 `plugin/gui/` 后在 Settings > Extensions > Plugins 点 Reload。
+> 旧 SolidJS GUI（legacy Electron `.cjs`）已在 1.2.5 退役，源码留档 `legacy/gui-solid/`。
 
 ---
 
-## Desktop GUI（暂缺）
+## GUI（Desktop，Psychoscript）
 
-OpenCode 2.6.0 起 Desktop 改用 Rune + Psychoscript GUI，旧 Electron `.cjs` / SolidJS GUI 不再加载
-（`@opencode/plugin@2.6.4` 也已删除 `dist/gui/` 与 `./gui` 导出）。
+### 入口
 
-- 1.2.5 已把旧 GUI 源码移入 `legacy/gui-solid/` 留档，不参与 typecheck / lint / 构建；
-- 计划在 **1.3.0** 用 Psychoscript（`plugin.toml` + `@opencode/plugin/gui-experimental`）重写，
-  恢复非模态搜索浮层、右侧详情栏与只读回放；
-- 在此之前请使用 **TUI（`/fs` 或 `<leader>f`）**、命令面板或 CLI。
+- 标题栏 **`全文`** 按钮（`AddTitlebarItem`，`alwaysInTitlebar: true`）
+- 命令面板：**全文检索：搜索全部会话**（`Ctrl/Cmd+Shift+G`）
+
+### 交互
+
+| 操作 | 行为 |
+| --- | --- |
+| 打开浮层 | 主界面不变暗，输入框自动聚焦；标题栏按钮可再次点击关闭 |
+| 输入 | 120ms 防抖调用本地 `search` RPC，结果按会话分组 |
+| `↑` / `↓` | 切换选中项，**右侧详情栏即时预览**，不切会话；到首尾停住 |
+| `Enter` | 在标签页打开命中会话并关闭浮层 |
+| `Esc` | 关闭浮层 |
+| 筛选条 | `ui.segmented` 切换「全部 / 回答 / 工具 / 思考 / 提问」；保持输入并回到第一条 |
+
+### 详情栏
+
+- 项目 / 时间 / 命中类型、会话标题与 `[类型]` `[tool]` `[查询：…]` 标记
+- **当时在做** / **解决** 两段摘要，来源徽标 `LLM` / `记忆` / `自动`（优先级 `LLM > 记忆 > 自动`）
+- 命中原文默认 20 行，可展开全部；命中词高亮
+- 底部：打开会话、复制原文；`↑ / ↓` 上一条 / 下一条
+- 「展开为只读回放」：整段会话只读回放（分页 40 条、加载更早/更后、思考默认收起、单条 2000 字可展开全文）
+- 所有视图都有加载 / 错误 / 空三态，索引异常时显式报错，不伪装成空结果
+
+> Psychoscript 不再支持注入 CSS：界面全部用 `ui.*` 节点与语义 token 实现；
+> 旧 `palette-search.ts` 的原生搜索正文补丁默认关闭并保留为测试/参考，不迁入新 GUI。
+
+---
 
 ## TUI（终端）
 
@@ -168,7 +191,8 @@ OpenCode 2.6.0 起 Desktop 改用 Rune + Psychoscript GUI，旧 Electron `.cjs` 
 ### RPC
 
 `search` / `read` / `summary` / `stream` / `status`，由 server 插件注册、
-Node sidecar（`plugin/worker.mjs`）执行。TUI 与（1.3.0 重写后的）GUI 复用同一套接口。
+Node sidecar（`plugin/worker.mjs`）执行。GUI 与 TUI 复用同一套接口；GUI 通过
+`Server.RpcAsync("opencode-fine.search", method, input)` 调用并解包 `{ output }` 响应。
 
 ---
 
@@ -223,6 +247,7 @@ bin/oc-search          CLI 启动器（sh）
 bin/oc-search.mjs      CLI 实现
 lib/                   抽取 / 索引 / 同步 / 检索 / 摘要核心
 plugin/index.ts        server 插件：RPC 注册与事件同步
+plugin/gui/            Psychoscript Desktop GUI（plugin.toml + init.ts + model.ts）
 plugin/tui.tsx         TUI 入口：路由页、键位、斜杠命令
 plugin/tui-page.tsx    TUI 路由页
 plugin/worker.mjs      Node sidecar（node:sqlite）
@@ -237,20 +262,21 @@ docs/                  方案、交接与实现记录
 ## 开发
 
 ```bash
-pnpm lint         # oxlint（0 告警基线）
-pnpm typecheck    # tsc --noEmit（覆盖 plugin 的 ts/tsx，不含 legacy/）
-pnpm test         # node --test，118 项
+pnpm lint            # oxlint（0 告警基线）
+pnpm typecheck       # tsc --noEmit（覆盖 plugin 根下的 ts/tsx）
+pnpm typecheck:gui   # Psychoscript GUI 单独类型检查（plugin/gui/tsconfig.json）
+pnpm test            # node --test，123 项
 ```
 
-运行时依赖为 0；`devDependencies` 只用于类型与 lint（Desktop GUI 在 1.3.0 改用
-Psychoscript 零构建源码，不再需要 Vite / Electron 打包）。
+运行时依赖为 0；`devDependencies` 只用于类型与 lint。Psychoscript GUI 零构建（`plugin/gui/` 源文件
+由 Desktop 直接加载，新增/修改后重载插件即可，无需 Vite / Electron）。
 
 ---
 
 ## 已知限制
 
-- Desktop GUI 在 OpenCode 2.6.x 暂缺（旧 legacy `.cjs` GUI 被宿主忽略），计划 1.3.0 以
-  Psychoscript 重写恢复；当前请使用 TUI / CLI。
+- Desktop GUI 依赖 OpenCode 2.6.x 的 Psychoscript 实验 API（contract 1.22）；首次加载需在桌面端确认
+  插件来源与 `server-rpc` 能力，升级宿主后需回归。
 - 语义检索（向量 lane）未实现，不要按「已支持语义」使用。
 - 原文可能已被 OpenCode 截断，索引无法恢复。
 - `opencode.db` 中 V1 旧表数据量极少（本机 `message` 4 行），未纳入索引。

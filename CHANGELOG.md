@@ -4,6 +4,50 @@
 新增能力走 MINOR，破坏性变更走 MAJOR。每个正式版本发布时同步更新 `package.json` 与 `plugin/package.json`
 的 `version`，并把「未发布」段落切成带日期的版本标题。条目按 `新增 / 变更 / 修复 / 移除 / 性能 / 文档` 归类。
 
+## 1.3.0 — 2026-12-19
+
+恢复 Desktop GUI：用 OpenCode 2.6 Psychoscript（contract 1.22）重写，替代 1.2.5 退役的旧
+SolidJS GUI。检索逻辑、索引、排序、片段格式未变。
+
+### 新增
+
+- `plugin/gui/plugin.toml`（`id = "opencode-fine-search"`、`contract = "1.22"`、
+  `entry = "init.ts"`、`capabilities = ["server-rpc"]`）、`init.ts` 与 `model.ts`；
+  `plugin/package.json` 的 `./gui-experimental` 指向 `./gui/plugin.toml`，根
+  `package.json` 新增 `typecheck:gui`。
+- **入口**：标题栏「全文」按钮（`AddTitlebarItem`，`alwaysInTitlebar`）、命令面板
+  「全文检索：搜索全部会话」（`mod+shift+g`）与「状态与自检」命令。
+- **非模态搜索浮层**：`window.overlay` 插槽 + `ui.*` 语义 token（无 CSS 注入）；
+  `ui.field` 输入（120ms 防抖调用 `search`，传 `Abort` 无关的序号丢弃过期响应）、
+  `ui.segmented` 类型筛选（全部 / 回答 / 工具 / 思考 / 提问）、`ui.virtualList` 结果列表、
+  `↑↓` 选择、`Enter` 打开命中会话、`Esc` 关闭，loading / error / empty 三态显式。
+- **详情面板**（`AddPanel "detail"`）：项目 / 时间 / 类型、标题、查询徽标、摘要
+  （`LLM > 记忆 > 自动`）、原文默认 20 行可展开、命中高亮、上一条 / 下一条、
+  `System.CopyText` 复制原文、`Tabs.Open` 打开会话；摘要与原文各有加载/错误/重试态。
+- **只读回放**：`stream` 分页 40 条、加载更早/加载更后、锚点命中、思考默认收起、
+  单条 2000 字截断可展开全文，返回预览。
+- RPC 通过 `Server.RpcAsync("opencode-fine.search", method, input)` 调用并解包
+  `{ output }`（成功）与 `RpcError`（错误，展示到界面，不伪装空结果）。
+- 新增 `tests/gui-psychoscript.test.mjs` 5 项（清单/导出约束、筛选与步进、selection、
+  折叠/截断/高亮/标签、回放分页合并），测试总数 118 → **123**。
+
+### 变更
+
+- `plugin/package.json` 增加 `files`（含 `gui`）并暴露 Psychoscript GUI；依赖与 1.2.5
+  相同（`@opencode/*` 2.6.4、`@opentui/*` 0.9.18、`effect` 4.1.0、`solid-js` 1.9.18），
+  运行时不新增依赖。
+
+### 文档
+
+- 新增 `docs/plan-gui-psychoscript.md`（M0 结论、API/信封、里程碑与待人工验收项）；
+  README 更新 GUI 章节、安装/信任说明、目录与开发命令。
+
+### 说明
+
+- 自动化门禁（`typecheck` / `typecheck:gui` / `lint` / `test` 123）通过；桌面端首次加载的
+  信任弹窗与交互验收需在 OpenCode 2.6.4 Desktop 由用户确认（运行中的 Desktop 会缓存旧
+  package 导出，需重启应用或 Reload 插件）。
+
 ## 1.2.5 — 2026-12-19
 
 兼容性维护：对齐 OpenCode 2.6.4，退役 2.6.x 已不再加载的旧 Electron/SolidJS Desktop GUI。

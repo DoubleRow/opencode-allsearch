@@ -42,7 +42,12 @@ lib/extract.mjs        消息 → 片段、数据 URI 清洗、增量指纹
 lib/index-db.mjs       FTS5 schema / 建库 / 检索 / 回放（含 query 与排序）
 lib/summary.mjs        会话摘要（本项目 + opencode-mem 记忆合并）
 plugin/                OpenCode 插件（server + GUI + TUI）
+plugin/index.ts        server 插件：RPC 注册与事件同步
+plugin/gui/            Psychoscript Desktop GUI：plugin.toml + init.ts + model.ts（零构建）
+plugin/tui.tsx         TUI 入口（tui-page.tsx / tui-model.ts / 纯逻辑模型）
 plugin/worker.mjs      Node sidecar（node:sqlite）：同步、RPC 协议与 CLI 分发
+plugin/sidecar.ts      sidecar 进程管理与进程内共享引用
+legacy/gui-solid/      旧 Electron/SolidJS GUI 源码留档（不参与构建与 typecheck）
 tests/                 node --test
 ```
 
