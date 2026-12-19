@@ -1,30 +1,25 @@
 {
   "name": "opencode-fine.search",
-  "version": "1.2.4",
-  "description": "OpenCode 会话全文检索：Desktop GUI + TUI 插件 + 旁路精确索引",
+  "version": "1.2.5",
+  "description": "OpenCode 会话全文检索：TUI 插件 + 旁路精确索引",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@12.11.2",
   "scripts": {
-    "build:gui": "vite build --config plugin/vite.config.ts",
-    "dev:gui": "vite build --config plugin/vite.config.ts --watch",
     "typecheck": "tsc --noEmit",
     "lint": "oxlint plugin lib tests bin",
     "test": "node --test"
   },
   "devDependencies": {
-    "@opencode/client": "2.5.1",
-    "@opencode/plugin": "2.5.1",
-    "@opencode/theme": "2.5.1",
-    "@opentui/core": "0.9.13",
-    "@opentui/solid": "0.9.13",
+    "@opencode/client": "2.6.4",
+    "@opencode/plugin": "2.6.4",
+    "@opencode/theme": "2.6.4",
+    "@opentui/core": "0.9.18",
+    "@opentui/solid": "0.9.18",
     "@types/node": "26.6.6",
     "effect": "4.1.0",
-    "electron": "45.2.2",
     "oxlint": "^1.91.0",
     "solid-js": "1.9.18",
-    "typescript": "5.9.3",
-    "vite": "7.3.7",
-    "vite-plugin-solid": "2.11.15"
+    "typescript": "5.9.3"
   }
 }

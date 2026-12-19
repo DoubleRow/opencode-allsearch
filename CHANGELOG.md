@@ -4,6 +4,44 @@
 新增能力走 MINOR，破坏性变更走 MAJOR。每个正式版本发布时同步更新 `package.json` 与 `plugin/package.json`
 的 `version`，并把「未发布」段落切成带日期的版本标题。条目按 `新增 / 变更 / 修复 / 移除 / 性能 / 文档` 归类。
 
+## 1.2.5 — 2026-12-19
+
+兼容性维护：对齐 OpenCode 2.6.4，退役 2.6.x 已不再加载的旧 Electron/SolidJS Desktop GUI。
+检索逻辑、排序、片段格式未变。
+
+### 变更
+
+- `@opencode/{plugin,client,theme}` 2.5.1 → **2.6.4**（对齐本机宿主 `opencode v2.6.4`；
+  plugin@2.6.4 的 peer 精确要求 theme 2.6.4）。
+- `@opentui/{core,solid}` 0.9.13 → **0.9.18**（宿主 2.6.0 起升级，plugin@2.6.4 的
+  devDependencies 官方配对即 0.9.18）。
+- `effect` 维持 **4.1.0**（plugin 依赖与 client peer 精确锁定）；`solid-js` 维持 **1.9.18**。
+- 根 `package.json` 删除仅旧 GUI 构建使用的 `build:gui` / `dev:gui` 脚本与
+  `electron` / `vite` / `vite-plugin-solid` 开发依赖；`plugin/package.json` 删除
+  `scripts.build:gui` 与 `./gui-experimental` 导出，`peerDependencies` 同步
+  `@opencode/plugin` 2.6.4、`@opentui/*` `>=0.9.18`。
+
+### 移除
+
+- OpenCode 2.6.0 起 Desktop 改用 Rune / Psychoscript GUI，不再加载 legacy Electron
+  `.cjs` GUI bundle（宿主会记 warning）；`@opencode/plugin@2.6.4` 也已移除 `dist/gui/`
+  与 `./gui` 导出。旧 SolidJS GUI 源码（`gui.tsx` / `overlay.tsx` / `panel.tsx` /
+  `stream.tsx` / `detail-parts.tsx` / `header-entry.tsx` / `vite.config.ts`）移入
+  `legacy/gui-solid/` 留档，并从 `tsconfig.json` 排除；不再构建
+  `plugin/dist/gui-experimental.cjs`。
+- `plugin/` 保留 server RPC、TUI 与共享纯逻辑（`overlay-model.ts` / `panel-model.ts` /
+  `stream-model.ts` / `shortcut.ts` / `palette-search.ts`）。
+
+### 修复
+
+- `lib/summary.mjs` 记忆摘要拉取改用 opencode-mem 3.1.1 的 `/api/v2/memories`
+  （旧 `/api/memories` 路径已不匹配）；失败仍降级空 Map。
+
+### 文档
+
+- README 更新版本、安装与开发说明，明确 OpenCode 2.6.x 下 Desktop GUI 暂缺
+  （计划 1.3.0 以 Psychoscript 重写恢复），TUI `/fs` 与 CLI 正常；测试数更新为 118。
+
 ## 1.2.4 — 2026-12-18
 
 性能修复：搜索响应不再等待后台同步，并收敛重复 sidecar。检索逻辑、排序、片段格式未变。
@@ -62,6 +100,8 @@
 
 - `docs/plan-index-v3.md` 新增「P2 事件层约束（2.4.6 定稿）」：事件订阅显式传 `types`、
   `session.idle` 的 `background` 反向判断、30 秒硬上限兜底。
+
+## 1.2.1 — 2026-12-06
 
 版本维护，无功能变更：仅依赖版本对齐与文档修正。检索逻辑、排序、片段格式一律未变。
 

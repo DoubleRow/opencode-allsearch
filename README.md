@@ -3,7 +3,7 @@
 把 OpenCode 本地会话库变成**可检索的资产**：正文、工具输出、思考过程都能搜；
 不切页面，在当前会话里就能看另一个会话的全文。
 
-当前版本 **1.2.4**（2026-12-18）· 变更见 [CHANGELOG](./CHANGELOG.md) · [Releases](https://github.com/DoubleRow/opencode-fine.search/releases)
+当前版本 **1.2.5**（2026-12-19）· 变更见 [CHANGELOG](./CHANGELOG.md) · [Releases](https://github.com/DoubleRow/opencode-fine.search/releases)
 
 [![更好的opencode搜索演示封面](docs/media/opencode-search-cover.png)](https://www.bilibili.com/video/BV1pd4t6XErW/)
 
@@ -30,10 +30,11 @@
 
 | 入口 | 形态 | 适合 |
 | --- | --- | --- |
-| **GUI（Desktop）** | 非模态搜索浮层 + 右侧详情栏 | 桌面端日常使用，主界面不中断 |
+| **GUI（Desktop）** | 暂缺（OpenCode 2.6 改 Psychoscript，计划 1.3.0 重写） | 桌面端入口，恢复后可用 |
 | **TUI（终端）** | 占满主内容区的两栏路由页 | 纯终端环境，键盘流操作 |
 
-> 现状：GUI（P1）与 TUI（P2）均已落地，自动化门禁 113 项测试全绿。
+> 现状：TUI（P2）已落地，自动化门禁 118 项测试全绿。OpenCode 2.6.x 不再加载旧 SolidJS
+> Desktop GUI，1.3.0 将以 Psychoscript 重写恢复；在此之前请用 TUI `/fs` 或 CLI。
 > 语义检索（向量 lane）**尚未实现**，当前只有精确 / 模糊检索；视频片尾也做了标注。
 
 ## 特性
@@ -42,7 +43,7 @@
 - **精确优先**：FTS5 trigram（≥3 字符）+ 1–2 字符 `LIKE` 兜底，BM25 只负责排序。
 - **本地闭环**：旁路索引，只读源库，查询期零模型调用；索引可删可重建。
 - **只读回放**：命中会话整段分页加载，不写回源库。
-- **GUI / TUI 共用一套 RPC**：`search` / `read` / `summary` / `stream` / `status`。
+- **TUI / GUI 共用一套 RPC**：`search` / `read` / `summary` / `stream` / `status`（Desktop GUI 在 1.3.0 恢复）。
 - **CLI 保留**：脚本与验收可直接调用 `./bin/oc-search`。
 
 ## 设计原则
@@ -60,11 +61,10 @@
 
 ## 安装
 
-前置：Node ≥ 22.5（使用内置 `node:sqlite`）、pnpm、OpenCode ≥ 2.2.5（开发与构建的类型依赖已对齐 2.4.5）。
+前置：Node ≥ 22.5（使用内置 `node:sqlite`）、pnpm、OpenCode ≥ 2.2.5（开发与类型依赖已对齐 2.6.4）。
 
 ```bash
-pnpm install      # 只有开发依赖；运行时依赖为 0
-pnpm build:gui    # 构建 Desktop 插件产物 plugin/dist/gui-experimental.cjs
+pnpm install      # 只有开发依赖；运行时依赖为 0（TUI 源码直载，无需构建）
 ```
 
 把插件目录加入 OpenCode 全局配置（本地路径加载）：
@@ -76,48 +76,29 @@ pnpm build:gui    # 构建 Desktop 插件产物 plugin/dist/gui-experimental.cjs
 ```
 
 > 本项目未发布到 npm（`npm view opencode-fine.search` 为 404），只能用本地路径加载。
-> 更新方式：在仓库目录 `git pull`，Desktop 端重载插件（Settings > Extensions > Plugins >
-> Reload），再按需 `pnpm build:gui`。本地路径安装不参与宿主 2.4.0 起的 npm/Git 来源
-> 区间自动更新机制（#64764）。
+> 更新方式：在仓库目录 `git pull`，宿主重载插件（Desktop：Settings > Extensions > Plugins >
+> Reload）。本地路径安装不参与宿主 2.4.0 起的 npm/Git 来源区间自动更新机制（#64764）。
 
-同一个目录同时提供两个导出：
+插件目录导出：
 
-- `./gui-experimental` → Desktop GUI（需先 `pnpm build:gui`）
+- `.` → server 插件（RPC 注册与事件同步）
+- `./rpc` → RPC 契约类型
 - `./tui` → 终端 TUI（源码直载，无需构建）
 
-Desktop 改完源码后会自动重载；也可在 **Settings > Extensions > Plugins** 手动 Reload。
+> 旧 `./gui-experimental`（legacy Electron `.cjs` GUI）已在 1.2.5 移除：OpenCode 2.6.0 起
+> Desktop 不再加载 legacy GUI，并会在日志中警告；新 Psychoscript GUI 计划在 1.3.0 提供。
 
 ---
 
-## GUI（Desktop）
+## Desktop GUI（暂缺）
 
-### 入口
+OpenCode 2.6.0 起 Desktop 改用 Rune + Psychoscript GUI，旧 Electron `.cjs` / SolidJS GUI 不再加载
+（`@opencode/plugin@2.6.4` 也已删除 `dist/gui/` 与 `./gui` 导出）。
 
-- 会话标题行右侧的 **`👓 全文`** 按钮（位于原生图标簇最左）
-- 命令面板：**全文检索：搜索全部会话**（`Ctrl/Cmd+Shift+G`）
-
-### 交互
-
-| 操作 | 行为 |
-| --- | --- |
-| 打开浮层 | 主界面不变暗、侧边栏保持可见，输入框自动聚焦 |
-| 输入 | 防抖后调用本地索引，结果按会话分组 |
-| `↑` / `↓` / 悬停 | 只切换选中项，**右侧详情栏即时预览**，不切会话；列表跟随选中滚动，到首尾停住 |
-| `Enter` | 在标签页打开命中会话，关闭浮层 |
-| `Esc` / 点击浮层外 | 关闭浮层 |
-| 浮层宽度 | 随右侧详情栏是否展开自动避让 |
-
-### 详情栏
-
-- 项目 / 时间 / 命中类型
-- 会话标题与 `[类型]` `[tool]` `[查询：…]` 标记
-- **当时在做** / **解决** 两段摘要，来源徽标 `LLM` / `记忆` / `自动`（优先级 `LLM > 记忆 > 自动`）
-- 命中原文默认 20 行，可展开；可切换为整段会话的只读回放（分页加载）
-
-> 说明：默认**不再包装原生 `Ctrl+Shift+F` 会话搜索**（`USE_NATIVE_SEARCH_PATCH = false`），
-> 避免与自建浮层重复入口。
-
----
+- 1.2.5 已把旧 GUI 源码移入 `legacy/gui-solid/` 留档，不参与 typecheck / lint / 构建；
+- 计划在 **1.3.0** 用 Psychoscript（`plugin.toml` + `@opencode/plugin/gui-experimental`）重写，
+  恢复非模态搜索浮层、右侧详情栏与只读回放；
+- 在此之前请使用 **TUI（`/fs` 或 `<leader>f`）**、命令面板或 CLI。
 
 ## TUI（终端）
 
@@ -187,7 +168,7 @@ Desktop 改完源码后会自动重载；也可在 **Settings > Extensions > Plu
 ### RPC
 
 `search` / `read` / `summary` / `stream` / `status`，由 server 插件注册、
-Node sidecar（`plugin/worker.mjs`）执行。GUI 与 TUI 复用同一套接口。
+Node sidecar（`plugin/worker.mjs`）执行。TUI 与（1.3.0 重写后的）GUI 复用同一套接口。
 
 ---
 
@@ -241,11 +222,12 @@ node plugin/worker.mjs search 连接池 --limit 3
 bin/oc-search          CLI 启动器（sh）
 bin/oc-search.mjs      CLI 实现
 lib/                   抽取 / 索引 / 同步 / 检索 / 摘要核心
-plugin/index.ts        server 插件：RPC 注册
-plugin/gui.tsx         GUI 入口：浮层、详情栏、命令
+plugin/index.ts        server 插件：RPC 注册与事件同步
 plugin/tui.tsx         TUI 入口：路由页、键位、斜杠命令
 plugin/tui-page.tsx    TUI 路由页
 plugin/worker.mjs      Node sidecar（node:sqlite）
+plugin/sidecar.ts      共享 sidecar 进程管理与引用计数
+legacy/gui-solid/      旧 SolidJS Desktop GUI 源码留档（不参与构建/类型检查）
 tests/                 node --test
 docs/                  方案、交接与实现记录
 ```
@@ -256,22 +238,23 @@ docs/                  方案、交接与实现记录
 
 ```bash
 pnpm lint         # oxlint（0 告警基线）
-pnpm typecheck    # tsc --noEmit（覆盖 plugin 的 ts/tsx）
-pnpm test         # node --test，113 项
-pnpm build:gui    # 构建 GUI 插件（CJS）
-pnpm dev:gui      # 监听重建
+pnpm typecheck    # tsc --noEmit（覆盖 plugin 的 ts/tsx，不含 legacy/）
+pnpm test         # node --test，118 项
 ```
 
-运行时依赖为 0；`devDependencies` 只用于打包、类型与 lint。
+运行时依赖为 0；`devDependencies` 只用于类型与 lint（Desktop GUI 在 1.3.0 改用
+Psychoscript 零构建源码，不再需要 Vite / Electron 打包）。
 
 ---
 
 ## 已知限制
 
+- Desktop GUI 在 OpenCode 2.6.x 暂缺（旧 legacy `.cjs` GUI 被宿主忽略），计划 1.3.0 以
+  Psychoscript 重写恢复；当前请使用 TUI / CLI。
 - 语义检索（向量 lane）未实现，不要按「已支持语义」使用。
 - 原文可能已被 OpenCode 截断，索引无法恢复。
 - `opencode.db` 中 V1 旧表数据量极少（本机 `message` 4 行），未纳入索引。
-- GUI / TUI 插件 API 仍为 experimental，升级 OpenCode 后需要回归。
+- TUI 插件 API 仍为 experimental，升级 OpenCode 后需要回归。
 - 左侧会话列表无法由插件写入，因此不做「搜索时同步高亮侧栏」。
 
 ## 变更记录
