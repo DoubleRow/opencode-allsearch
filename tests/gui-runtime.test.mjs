@@ -626,7 +626,7 @@ test("GUI：搜索防抖、悬停预览、两段式 Enter 与避让详情栏", a
   assert.equal(searchCall.input.query, "连接池");
   assert.equal(searchCall.input.includeReasoning, true);
   assert.equal(searchCall.input.includeTools, true);
-  assert.equal(searchCall.options?.timeout, 20);
+  assert.equal(searchCall.options?.timeout, 35);
 
   // 选中 120ms 防抖后才打开详情并拉取摘要/原文。
   await wait(150);
@@ -642,9 +642,9 @@ test("GUI：搜索防抖、悬停预览、两段式 Enter 与避让详情栏", a
   assert.equal(env.rpcCalls.filter((call) => call.method === "read").length, 1);
   assert.equal(
     env.rpcCalls.find((call) => call.method === "summary").options?.timeout,
-    10,
+    35,
   );
-  assert.equal(env.rpcCalls.find((call) => call.method === "read").options?.timeout, 10);
+  assert.equal(env.rpcCalls.find((call) => call.method === "read").options?.timeout, 35);
 
   // 浮层卡片避让右侧详情栏，遮罩只覆盖左侧区域。
   const overlay = env.renderOverlay();
@@ -686,7 +686,7 @@ test("GUI：搜索防抖、悬停预览、两段式 Enter 与避让详情栏", a
   const streamCall = env.rpcCalls.find((call) => call.method === "stream");
   assert.equal(streamCall.input.sessionId, "ses_b");
   assert.equal(streamCall.input.anchorSegmentId, 102);
-  assert.equal(streamCall.options?.timeout, 20);
+  assert.equal(streamCall.options?.timeout, 35);
   assert.equal(env.rpcCalls.filter((call) => call.method === "summary").length, 2);
 
   const streamDetail = env.renderDetail("ses_a");

@@ -33,7 +33,7 @@
 | **GUI（Desktop）** | 非模态搜索浮层 + 右侧详情栏（OpenCode 2.6 Psychoscript） | 桌面端日常使用，主界面不中断 |
 | **TUI（终端）** | 占满主内容区的两栏路由页 | 纯终端环境，键盘流操作 |
 
-> 现状：GUI（Psychoscript）与 TUI 均已落地，自动化门禁 132 项测试全绿。
+> 现状：GUI（Psychoscript）与 TUI 均已落地，自动化门禁 133 项测试全绿。
 > 语义检索（向量 lane）**尚未实现**，当前只有精确 / 模糊检索；视频片尾也做了标注。
 
 ## 特性
@@ -110,7 +110,7 @@ pnpm install      # 只有开发依赖；运行时依赖为 0（TUI 源码直载
 | `Esc` / 点击浮层外 | 关闭浮层（不影响右侧详情栏）；浮层遮罩让出详情栏宽度，面板可点击/滚动 |
 | 筛选条 | `ui.segmented` 切换「全部 / 回答 / 工具 / 思考 / 提问」；保持输入并回到第一条；当前筛选无命中时清空预览 |
 | 浮层宽度 | 按可用窗口宽度计算，最宽 720px；右侧详情栏展开/收起/拖宽时轮询重算并自动避让 |
-| RPC 超时 | 搜索/回放 20 秒、摘要/原文/状态 10 秒；失败显示错误可重试，关闭浮层取消在途搜索并丢弃迟到响应 |
+| RPC 超时 | 统一 35 秒（sidecar 单次上限 30 秒，先返回真实超时原因）；失败显示错误可重试，关闭浮层取消在途搜索并丢弃迟到响应 |
 
 ### 详情栏
 
@@ -270,7 +270,7 @@ docs/                  方案、交接与实现记录
 pnpm lint            # oxlint（0 告警基线）
 pnpm typecheck       # tsc --noEmit（覆盖 plugin 根下的 ts/tsx）
 pnpm typecheck:gui   # Psychoscript GUI 单独类型检查（plugin/gui/tsconfig.json）
-pnpm test            # node --test，132 项
+pnpm test            # node --test，133 项
 ```
 
 运行时依赖为 0；`devDependencies` 只用于类型与 lint。Psychoscript GUI 零构建（`plugin/gui/` 源文件

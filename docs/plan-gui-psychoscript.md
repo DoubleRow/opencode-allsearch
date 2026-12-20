@@ -25,7 +25,7 @@ OpenCode 2.6.0 起 Desktop 改用 Rune / Psychoscript GUI，旧的 legacy Electr
 | 官方 2.6.6 相关变化 | `GET /api/plugin/gui` 支持拉取插件文件、Web/远程 server 支持；当前本地插件路径不受影响 |
 | 包导出 | `plugin/package.json` 的 `./gui-experimental` → `./gui/plugin.toml`；`plugin/gui/plugin.toml` `id=opencode-fine-search`、`contract=1.22`、`entry=init.ts`、`capabilities=["server-rpc"]` |
 | RPC 路由 | 经本机 HTTP 实测：`POST /api/rpc/opencode-fine.search/status` body `{"input":{}}` 返回 `{"output":{…}}`；未知方法返回 HTTP 400 `RpcError`。GUI `callRpc()` 解包 `output` 并把错误 message/reason 显示到界面 |
-| `Server.RpcAsync` | 签名 `RpcAsync<T,TInput>(rpcId, method, input?, options?)`；`ServerRequestOptions.timeout` 为秒（1–300），GUI 搜索/回放传 20、摘要/原文/状态传 10 |
+| `Server.RpcAsync` | 签名 `RpcAsync<T,TInput>(rpcId, method, input?, options?)`；`ServerRequestOptions.timeout` 为秒（1–300），GUI 统一传 35，sidecar 单次上限 30 秒先返回真实超时原因 |
 | 类型检查 | `pnpm typecheck:gui` 通过（`extends @opencode/plugin/gui-experimental/tsconfig.json`） |
 | 真机探针（待用户复验） | `window.overlay` 是否稳定传 `width/height`、面板动画期 `PanelState/SideWidth` 时序、IME 组合态、`view.Memo` 真实重绘节奏 |
 
@@ -100,7 +100,7 @@ tests/
 pnpm typecheck       → 通过（tsc --noEmit，exit 0）
 pnpm typecheck:gui   → 通过（tsc --noEmit -p plugin/gui/tsconfig.json，exit 0）
 pnpm lint            → 通过（oxlint plugin lib tests bin，0 告警）
-pnpm test            → tests 132 / pass 132 / fail 0
+pnpm test            → tests 133 / pass 133 / fail 0
 ```
 
 ## 5. 问题定位与修复对应（P1–P4）
@@ -121,6 +121,7 @@ pnpm test            → tests 132 / pass 132 / fail 0
 | 窄面板/移动端溢出 | 使用 `props.width`/`placement` 切换紧凑布局与换行 |
 | 展开全文单行生成海量节点 | `paginateText` 分段/分块，默认 120 段 +「继续显示」 |
 | 单文件 2022 行 | 拆分 `init.ts` 控制器 / `types.ts` / `view-shared/overlay/stream/detail.ts` |
+| 冷盘摘要/原文超时（2.6.6 真机复验暴露） | 摘要 `segmentText` 查询缺 `(session_id, kind, ts, id)` 索引，SQLite 按 `segment_kind` 全扫 + 临时排序，冷盘同步阻塞 worker，10s 超时同时打断摘要与原文；`lib/index-db.mjs` 增加 `segment_session_kind_ts`（旧索引写打开自动 `CREATE INDEX IF NOT EXISTS`，无需重建）；GUI RPC 超时从 10/20s 统一为 35s（sidecar 30s 先回真实原因） |
 
 ## 6. 桌面端人工验收清单（待用户复验）
 
@@ -155,4 +156,7 @@ pnpm test            → tests 132 / pass 132 / fail 0
   策略（备选 `Layout.ScrollSet` / 两阶段索引）；当前实现按契约与宿主模拟测试验证。
 - 面板宽度轮询为 150ms 轻量采样（仅浮层打开时）；若真机发现拖宽响应仍慢，再评估增加
   宿主信号或缩短间隔。
+- 1–2 字查询仍走 `LIKE` 全表扫描（冷盘首次可能数秒到二十余秒，属已登记的性能版
+  单字/二元索引范围）；本次修复的是摘要/原文被摘要 SQL 阻塞导致超时失败，以及 GUI
+  10s 过短超时。真机若仍觉搜索慢，再单独排期性能版 schema 迁移。
 - 旧 `legacy/gui-solid/` 仅留档，默认在后续版本删除。

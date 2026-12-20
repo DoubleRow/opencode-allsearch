@@ -189,3 +189,39 @@ test("1–2 字 LIKE 查询不被时间倒序截断，老片段仍可命中", ()
       "老片段必须能被 2 字查询命中（修复前被 ts 倒序截断挤掉）",
     );
   }));
+test("摘要首尾片段查询走复合索引，旧索引写打开自动补建", () => {
+  const dir = mkdtempSync(join(tmpdir(), "oc-search-test-"));
+  const path = join(dir, "index.db");
+  try {
+    let db = openIndex(path);
+    db.exec("DROP INDEX IF EXISTS segment_session_kind_ts");
+    assert.equal(
+      db
+        .prepare("SELECT count(*) AS c FROM sqlite_master WHERE type='index' AND name=?")
+        .get("segment_session_kind_ts").c,
+      0,
+    );
+    db.close();
+
+    // 与 worker getIndex 相同的写打开路径：CREATE INDEX IF NOT EXISTS 应补建，无需重建索引。
+    db = openIndex(path);
+    assert.equal(
+      db
+        .prepare("SELECT count(*) AS c FROM sqlite_master WHERE type='index' AND name=?")
+        .get("segment_session_kind_ts").c,
+      1,
+    );
+    const plan = db
+      .prepare(
+        "EXPLAIN QUERY PLAN SELECT text FROM segment WHERE session_id = ? AND kind = ? ORDER BY ts ASC, id ASC LIMIT 1",
+      )
+      .all("ses_a", "user")
+      .map((row) => String(row.detail))
+      .join(" | ");
+    assert.match(plan, /segment_session_kind_ts/);
+    assert.doesNotMatch(plan, /TEMP B-TREE/);
+    db.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

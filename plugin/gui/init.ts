@@ -48,12 +48,14 @@ const RPC_ID = "opencode-fine.search";
 const SELECT_DEBOUNCE_MS = 120;
 const OPEN_FOCUS_RETRY_MS = 20;
 const PANEL_POLL_MS = 150;
+// sidecar 单次调用上限 30s；GUI 留 5s 余量，让 sidecar 超时/错误信息先回到界面，
+// 同时避免原先 10s 直接切断冷盘上的首次摘要/原文请求。
 const RPC_TIMEOUT_SECONDS = {
-  search: 20,
-  stream: 20,
-  summary: 10,
-  read: 10,
-  status: 10,
+  search: 35,
+  stream: 35,
+  summary: 35,
+  read: 35,
+  status: 35,
 } as const;
 
 /** Node 测试环境下让未清理的定时器不阻止进程退出；Desktop 下 setTimeout 返回 number，不受影响。 */

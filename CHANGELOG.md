@@ -28,13 +28,13 @@ SolidJS GUI。检索逻辑、索引、排序、片段格式未变。
 - **只读回放**：`stream` 分页 40 条、加载更早/加载更后、锚点命中、思考默认收起、
   单条 2000 字截断可展开全文（展开后按 120 段分页、超长行每 2000 字分块），返回预览。
 - RPC 通过 `Server.RpcAsync("opencode-fine.search", method, input, { timeout })` 调用并解包
-  `{ output }`（成功）与 `RpcError`（错误，展示到界面，不伪装空结果）；搜索/回放 20 秒、
-  摘要/原文/状态 10 秒超时。
+  `{ output }`（成功）与 `RpcError`（错误，展示到界面，不伪装空结果）；GUI 统一 35 秒
+  超时（sidecar 单次上限 30 秒先返回真实超时原因）。
 - 新增 `tests/gui-psychoscript.test.mjs` 9 项（清单/导出约束、筛选与步进、selection、
   折叠/截断/高亮/标签、回放分页合并、消息分组/主角色、浮层几何避让与筛选换行、
   长文本分页分块）与 `tests/gui-runtime.test.mjs` 6 项（宿主模拟下的浮层/预览/两段式
   Enter、详情缓存与窄栏、分页失败重试与锚点、过期结果/回调与关闭取消、悬停/键盘滚动分离），
-  测试总数 118 → **132**。
+  以及 `tests/index-db.test.mjs` 复合索引补建/查询计划，测试总数 118 → **133**。
 
 ### 修复
 
@@ -62,6 +62,11 @@ SolidJS GUI。检索逻辑、索引、排序、片段格式未变。
   时间纵向排列、按钮栏与回放顶栏允许换行。
 - 修正旧实现中用 `ui.box` 叠放多行内容导致文字重叠的问题，统一垂直用 `ui.col`、
   水平用 `ui.row`、`ui.box` 只用于分层/绝对定位。
+- 修复真机冷盘下详情预览超时失败：摘要取首尾片段查询缺 `(session_id, kind, ts, id)`
+  复合索引，SQLite 按 `segment_kind` 全扫并临时排序，冷盘同步阻塞 sidecar 超过 10 秒，
+  导致摘要与随后原文请求一起超时；`lib/index-db.mjs` 增加 `segment_session_kind_ts`
+  （旧索引写打开自动补建，无需重建），GUI 原 10 秒摘要/原文与 20 秒搜索超时统一放宽为
+  35 秒（sidecar 30 秒先返回真实原因）。
 
 ### 变更
 
@@ -79,7 +84,7 @@ SolidJS GUI。检索逻辑、索引、排序、片段格式未变。
 
 ### 说明
 
-- 自动化门禁（`typecheck` / `typecheck:gui` / `lint` / `test` 132）通过；桌面端加载后的
+- 自动化门禁（`typecheck` / `typecheck:gui` / `lint` / `test` 133）通过；桌面端加载后的
   信任弹窗与真机交互验收需在 OpenCode 2.6.6 Desktop 由用户确认（改动 `plugin/gui/*`
   会改变文件修订号，需要重新确认；运行中的 Desktop 会缓存旧 package 导出，需重启应用或
   Reload 插件）。
