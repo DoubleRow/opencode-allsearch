@@ -19,6 +19,7 @@ import plugin from "@opencode/plugin";
 import {
   SEARCH_DEBOUNCE_MS,
   SEARCH_LIMIT,
+  SEARCH_SNIPPET_LIMIT,
   STREAM_LINE_PAGE,
   STREAM_PAGE,
   clampIndex,
@@ -415,6 +416,7 @@ export default plugin.defineWindow((ctx) => {
           limit: SEARCH_LIMIT,
           includeReasoning: true,
           includeTools: true,
+          snippetLimit: SEARCH_SNIPPET_LIMIT,
         },
         RPC_TIMEOUT_SECONDS.search,
       );

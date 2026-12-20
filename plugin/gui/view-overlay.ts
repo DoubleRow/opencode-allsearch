@@ -122,14 +122,23 @@ export function renderOverlay(
                   shrink: true,
                 }),
               ]),
-              ui.rich(richNodes(item.snippet, terms), {
-                key: `row-snip-${item.segmentId}`,
-                size: 12,
-                color: "text-weak",
-                noWrap: true,
-                truncate: true,
-                w: "full",
-              }),
+              item.snippet
+                ? ui.rich(richNodes(item.snippet, terms), {
+                    key: `row-snip-${item.segmentId}`,
+                    size: 12,
+                    color: "text-weak",
+                    noWrap: true,
+                    truncate: true,
+                    w: "full",
+                  })
+                : ui.text("选中查看命中上下文", {
+                    key: `row-snip-${item.segmentId}`,
+                    size: 11,
+                    color: "text-faint",
+                    noWrap: true,
+                    truncate: true,
+                    w: "full",
+                  }),
             ],
           );
         },

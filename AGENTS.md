@@ -58,7 +58,7 @@ tests/                 node --test
 
 ## 检索约定
 
-- L0 精确：FTS5 trigram（≥3 字符）；1–2 字符走 `LIKE` 兜底。
+- L0 精确：FTS5 trigram（≥3 字符）；1–2 字走短词 FTS 索引（隔字符 trigram）。
 - L1 排序：BM25 + 段/会话 RRF(k=60)。
 - L2 语义：opencode-mem `/api/search`，只读、可降级，结果标注 lane。
 - 索引缺失/损坏必须显式报状态，**禁止返回「看似成功的空结果」**。
@@ -71,7 +71,7 @@ tests/                 node --test
 pnpm typecheck
 pnpm test
 ./bin/oc-search 连接池 --limit 3      # 应命中
-./bin/oc-search 向量                   # 2 字查询应走 LIKE 并命中
+./bin/oc-search 向量                   # 2 字查询应走短词索引并命中
 ./bin/oc-search 不存在的词xyz          # 应输出「没有命中」且退出码 1
 ```
 

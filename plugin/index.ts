@@ -36,6 +36,9 @@ function normalizeSearchInput(input: unknown): Record<string, unknown> {
     offset,
     includeReasoning: value.includeReasoning === true,
     includeTools: value.includeTools !== false,
+    snippetLimit: Number.isInteger(value.snippetLimit)
+      ? Math.max(0, Math.min(Number(value.snippetLimit), 100))
+      : undefined,
   };
 }
 
@@ -95,6 +98,18 @@ export default Plugin.define({
     // 去抖合并一轮问答的多个事件；在途去重防止慢同步期间重复派发；
     // 重复调用由 worker 的 L0 源库指纹门吸收（约 1 ms）。
     const syncAbort = new AbortController();
+    // 仅首个引用在宿主加载插件时预热 sidecar 与内存元数据缓存（约 1s），
+    // 之后首批搜索请求不再叠加冷启动/顺序读表的等待。
+    if (shared.refs === 1) {
+      void sidecar
+        .call<{ segments: number; sessions: number }>(
+          "warm",
+          {},
+          syncAbort.signal,
+          { timeoutMs: 120_000 },
+        )
+        .catch(() => {});
+    }
     let syncTimer: ReturnType<typeof setTimeout> | undefined;
     let syncInFlight = false;
     const requestSync = () => {

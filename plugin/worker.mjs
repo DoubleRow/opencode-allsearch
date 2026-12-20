@@ -11,6 +11,7 @@
 
 import { existsSync, renameSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
+import { spawn } from "node:child_process";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
@@ -36,6 +37,8 @@ import {
   sessionStream,
   setMeta,
   upsertSession,
+  warmSearchCache,
+  invalidateSearchCache,
 } from "../lib/index-db.mjs";
 import {
   autoSummary,
@@ -439,17 +442,79 @@ function yieldLoop() {
  * 失败只写 stderr，不打断检索（旧索引仍可用，下次请求/事件会再试）。
  */
 function scheduleBackgroundSync(delay = 0) {
-  if (syncInFlight || backgroundSyncTimer) return;
+  if (syncInFlight) return;
+  if (backgroundSyncTimer) {
+    if (delay <= 0) return;
+    clearTimeout(backgroundSyncTimer);
+    backgroundSyncTimer = null;
+  }
   backgroundSyncTimer = setTimeout(() => {
     backgroundSyncTimer = null;
     if (syncInFlight) return;
-    void sync().catch((error) => {
+    // 独立进程同步：源库/索引冷盘读写再慢也不占用常驻 worker 的检索/预览事件循环。
+    void runIsolatedSync().catch((error) => {
       process.stderr.write(
         `oc-search 后台同步失败: ${error instanceof Error ? error.message : String(error)}\n`,
       );
     });
   }, delay);
   backgroundSyncTimer.unref?.();
+}
+
+let isolatedSync = null;
+let isolatedChild = null;
+process.once("SIGTERM", () => {
+  if (isolatedChild) {
+    try {
+      isolatedChild.kill("SIGTERM");
+    } catch {
+      // 子进程可能已经退出。
+    }
+  }
+  process.exit(0);
+});
+
+/** 在独立 node 子进程跑一轮增量同步，主 worker 保持即时响应检索/预览。 */
+function runIsolatedSync() {
+  const workerPath = process.argv[1];
+  if (!DEFER_BACKGROUND_SYNC || !workerPath) return sync();
+  if (isolatedSync) return isolatedSync;
+  const promise = new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [workerPath, "sync", "--json"], {
+      env: { ...process.env, OC_SEARCH_VERBOSE: "" },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    isolatedChild = child;
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk;
+    });
+    child.on("error", (error) => reject(error));
+    child.on("close", (code) => {
+      if (isolatedChild === child) isolatedChild = null;
+      if (code !== 0) {
+        reject(new Error(stderr.trim().slice(-400) || `sync 子进程退出 ${code}`));
+        return;
+      }
+      try {
+        const parsed = JSON.parse(stdout);
+        if (indexDb) invalidateSearchCache(indexDb);
+        resolve(parsed);
+      } catch {
+        reject(new Error(`sync 子进程输出不是 JSON: ${stdout.slice(0, 200)}`));
+      }
+    });
+  });
+  isolatedSync = promise.finally(() => {
+    isolatedSync = null;
+  });
+  return isolatedSync;
 }
 
 async function runSync() {
@@ -603,8 +668,10 @@ async function runSync() {
     let partPathCount = 0;
     let inlinePathCount = 0;
     const gapSamples = [];
-    for (let offset = 0; offset < changedMessages.length; offset += BATCH_SIZE) {
-      const batch = changedMessages.slice(offset, offset + BATCH_SIZE);
+    // 小块写入 + 频繁 yield：单条源消息可能带大 part，不能按 500 条一批堵住检索/预览响应。
+    const SYNC_WRITE_CHUNK = 1;
+    for (let offset = 0; offset < changedMessages.length; offset += SYNC_WRITE_CHUNK) {
+      const batch = changedMessages.slice(offset, offset + SYNC_WRITE_CHUNK);
       const partRows = readPartRows(source, batch.map((row) => String(row.id)));
       db.exec("BEGIN");
       try {
@@ -622,8 +689,7 @@ async function runSync() {
         db.exec("ROLLBACK");
         throw error;
       }
-      log(`同步进度 ${Math.min(offset + BATCH_SIZE, changedMessages.length)}/${changedMessages.length}`);
-      // 批间让出事件循环：排在后面的搜索请求不用等整轮同步跑完。
+      log(`同步进度 ${Math.min(offset + SYNC_WRITE_CHUNK, changedMessages.length)}/${changedMessages.length}`);
       await yieldLoop();
     }
 
@@ -916,11 +982,14 @@ async function ensureFresh(options = {}) {
   try {
     const db = getIndex();
     const lastSyncAt = Number(getMeta(db, "last_sync_at")) || 0;
-    const segments = countsCache?.segments ?? indexCounts(db).segments;
-    if (segments === 0 || lastSyncAt === 0) return sync();
+    // 只需判断索引是否为空：用 EXISTS 探测一行，避免首查冷盘 count(*) 扫整张索引（实测 ~4s）。
+    const hasSegments = countsCache
+      ? countsCache.segments > 0
+      : Boolean(db.prepare("SELECT 1 FROM segment LIMIT 1").get());
+    if (!hasSegments || lastSyncAt === 0) return sync();
     if (now - lastSyncAt > SYNC_INTERVAL_MS) {
       if (DEFER_BACKGROUND_SYNC) {
-        scheduleBackgroundSync();
+        scheduleBackgroundSync(1000);
         return null;
       }
       return sync();
@@ -932,7 +1001,7 @@ async function ensureFresh(options = {}) {
     if (!state.ready) return sync();
     if (now - (state.lastSyncAt || 0) > SYNC_INTERVAL_MS) {
       if (DEFER_BACKGROUND_SYNC) {
-        scheduleBackgroundSync();
+        scheduleBackgroundSync(1000);
         return null;
       }
       return sync();
@@ -949,6 +1018,7 @@ async function doSearch(params = {}) {
     offset: params.offset,
     includeReasoning: params.includeReasoning === true,
     includeTools: params.includeTools !== false,
+    snippetLimit: params.snippetLimit,
   });
 }
 
@@ -1368,8 +1438,10 @@ async function handleRequest(request) {
   switch (method) {
     case "status":
       return status();
+    case "warm":
+      return warmSearchCache(getIndex());
     case "sync":
-      return sync();
+      return runIsolatedSync();
     case "search":
       return doSearch(params);
     case "summary":

@@ -50,6 +50,7 @@ export const SearchRpc = Rpc.define({
           offset: { type: "integer" },
           includeReasoning: { type: "boolean" },
           includeTools: { type: "boolean" },
+          snippetLimit: { type: "integer" },
         },
         required: ["query"],
         additionalProperties: false,

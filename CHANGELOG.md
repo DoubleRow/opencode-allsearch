@@ -34,7 +34,8 @@ SolidJS GUI。检索逻辑、索引、排序、片段格式未变。
   折叠/截断/高亮/标签、回放分页合并、消息分组/主角色、浮层几何避让与筛选换行、
   长文本分页分块）与 `tests/gui-runtime.test.mjs` 6 项（宿主模拟下的浮层/预览/两段式
   Enter、详情缓存与窄栏、分页失败重试与锚点、过期结果/回调与关闭取消、悬停/键盘滚动分离），
-  以及 `tests/index-db.test.mjs` 复合索引补建/查询计划，测试总数 118 → **133**。
+  以及 `tests/index-db.test.mjs` 复合索引补建/查询计划、短词索引同步/迁移与 `snippetLimit`，
+  测试总数 118 → **135**。
 
 ### 修复
 
@@ -62,6 +63,12 @@ SolidJS GUI。检索逻辑、索引、排序、片段格式未变。
   时间纵向排列、按钮栏与回放顶栏允许换行。
 - 修正旧实现中用 `ui.box` 叠放多行内容导致文字重叠的问题，统一垂直用 `ui.col`、
   水平用 `ui.row`、`ui.box` 只用于分层/绝对定位。
+- 修复冷盘下 1–2 字查询「不出结果」：原 LIKE 全表扫描 324MB 索引需 4–25 秒并阻塞
+  sidecar 30 秒被杀；新增短词 FTS 索引（schema v7：`segment_short_fts` 隔字符 trigram +
+  `segment_meta` 窄元数据表与内存缓存，触发器随增删改同步，旧索引写打开自动迁移/回填），
+  候选只查 FTS + 内存元数据，首屏仅补 10 条正文 snippet（`snippetLimit`，其余选中由详情
+  read 补，列表显示「选中查看命中上下文」）；同步改独立子进程执行并在批间 yield、搜索
+  触发同步延迟 1 秒且每次查询重排，检索/预览不再被后台同步或实时 FTS 冷读阻塞。
 - 修复真机冷盘下详情预览超时失败：摘要取首尾片段查询缺 `(session_id, kind, ts, id)`
   复合索引，SQLite 按 `segment_kind` 全扫并临时排序，冷盘同步阻塞 sidecar 超过 10 秒，
   导致摘要与随后原文请求一起超时；`lib/index-db.mjs` 增加 `segment_session_kind_ts`
@@ -84,7 +91,7 @@ SolidJS GUI。检索逻辑、索引、排序、片段格式未变。
 
 ### 说明
 
-- 自动化门禁（`typecheck` / `typecheck:gui` / `lint` / `test` 133）通过；桌面端加载后的
+- 自动化门禁（`typecheck` / `typecheck:gui` / `lint` / `test` 135）通过；桌面端加载后的
   信任弹窗与真机交互验收需在 OpenCode 2.6.6 Desktop 由用户确认（改动 `plugin/gui/*`
   会改变文件修订号，需要重新确认；运行中的 Desktop 会缓存旧 package 导出，需重启应用或
   Reload 插件）。

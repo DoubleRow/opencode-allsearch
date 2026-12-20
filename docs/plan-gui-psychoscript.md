@@ -1,8 +1,8 @@
 # Psychoscript Desktop GUI（v1.3.0）实施记录
 
-> 状态：代码、依赖对齐与自动化门禁（132 项）已完成；**桌面端真机加载/交互待用户复验**
+> 状态：代码、依赖对齐与自动化门禁（135 项）已完成；**桌面端真机加载/交互待用户复验**
 > （首次加载信任弹窗已在 OpenCode Desktop 2.6.4 由用户确认；升级依赖并修改
-> `plugin/gui/*` 后文件修订号变化，需在 2.6.6 Desktop 重新确认）。检索/索引核心未改动。
+> `plugin/gui/*` 后文件修订号变化，需在 2.6.6 Desktop 重新确认）。
 
 ## 1. 背景
 
@@ -28,6 +28,7 @@ OpenCode 2.6.0 起 Desktop 改用 Rune / Psychoscript GUI，旧的 legacy Electr
 | `Server.RpcAsync` | 签名 `RpcAsync<T,TInput>(rpcId, method, input?, options?)`；`ServerRequestOptions.timeout` 为秒（1–300），GUI 统一传 35，sidecar 单次上限 30 秒先返回真实超时原因 |
 | 类型检查 | `pnpm typecheck:gui` 通过（`extends @opencode/plugin/gui-experimental/tsconfig.json`） |
 | 真机探针（待用户复验） | `window.overlay` 是否稳定传 `width/height`、面板动画期 `PanelState/SideWidth` 时序、IME 组合态、`view.Memo` 真实重绘节奏 |
+| 索引 schema | v7：新增 `segment_session_kind_ts` 摘要复合索引、`segment_short_fts` 1–2 字短词索引（隔字符 trigram/detail=none/contentless_delete）、`segment_meta` 窄元数据表；旧索引写打开自动补建/回填，无重建。worker 启动 warm 元数据缓存，搜索首屏 `snippetLimit=10`，其余选中用 `read` 补正文；后台同步在独立子进程跑 |
 
 ## 3. 实现结构（P4 拆分后）
 
@@ -100,7 +101,7 @@ tests/
 pnpm typecheck       → 通过（tsc --noEmit，exit 0）
 pnpm typecheck:gui   → 通过（tsc --noEmit -p plugin/gui/tsconfig.json，exit 0）
 pnpm lint            → 通过（oxlint plugin lib tests bin，0 告警）
-pnpm test            → tests 133 / pass 133 / fail 0
+pnpm test            → tests 135 / pass 135 / fail 0
 ```
 
 ## 5. 问题定位与修复对应（P1–P4）
@@ -142,7 +143,9 @@ pnpm test            → tests 133 / pass 133 / fail 0
 8. 回放：按消息分组显示用户/助手/思考/工具/系统；命中思考片段时自动展开；加载更早后
    阅读位置不跳、加载更后状态仍正确；展开全文/继续显示/收起；分页失败在面板内显示错误，
    点重试只重放该页；断开 sidecar 时初始加载失败可重新加载。
-9. 输入「向量」2 字查询走 LIKE 命中且不卡死；筛选切到无命中的类型时显示空态并清空预览。
+9. 输入「向量」或「检测」2 字查询应快速出结果（走短词索引）；首屏前 10 条有命中
+   snippet，其余行显示「选中查看命中上下文」，悬停/选中由详情 `read` 补原文；筛选切到
+   无命中的类型时显示空态并清空预览。
 10. 断网/索引缺失/索引损坏时显示显式错误（`index_error` / `not_ready` / 超时），不显示
     伪空结果；窄面板/移动端抽屉按钮不溢出。
 11. 重载插件后状态不残留；检查 `ps -eo args | grep 'worker.mjs --serve'` 仍只有 1 个共享 worker。
@@ -156,7 +159,8 @@ pnpm test            → tests 133 / pass 133 / fail 0
   策略（备选 `Layout.ScrollSet` / 两阶段索引）；当前实现按契约与宿主模拟测试验证。
 - 面板宽度轮询为 150ms 轻量采样（仅浮层打开时）；若真机发现拖宽响应仍慢，再评估增加
   宿主信号或缩短间隔。
-- 1–2 字查询仍走 `LIKE` 全表扫描（冷盘首次可能数秒到二十余秒，属已登记的性能版
-  单字/二元索引范围）；本次修复的是摘要/原文被摘要 SQL 阻塞导致超时失败，以及 GUI
-  10s 过短超时。真机若仍觉搜索慢，再单独排期性能版 schema 迁移。
+- 1–2 字查询已改为 `segment_short_fts`（隔字符 trigram，detail=none，contentless_delete）
+  并带窄元数据缓存；首屏只读 10 条正文 snippet（其余选中预览时补）。首次冷盘查询/新进程
+  预热仍有一次 FTS 索引与少量随机读成本；持续使用时命中缓存进入亚秒级。若后续仍觉冷首查
+  偏慢，再评估常驻内存文本缓存/独立 SSD。
 - 旧 `legacy/gui-solid/` 仅留档，默认在后续版本删除。

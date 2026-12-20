@@ -33,13 +33,13 @@
 | **GUI（Desktop）** | 非模态搜索浮层 + 右侧详情栏（OpenCode 2.6 Psychoscript） | 桌面端日常使用，主界面不中断 |
 | **TUI（终端）** | 占满主内容区的两栏路由页 | 纯终端环境，键盘流操作 |
 
-> 现状：GUI（Psychoscript）与 TUI 均已落地，自动化门禁 133 项测试全绿。
+> 现状：GUI（Psychoscript）与 TUI 均已落地，自动化门禁 135 项测试全绿。
 > 语义检索（向量 lane）**尚未实现**，当前只有精确 / 模糊检索；视频片尾也做了标注。
 
 ## 特性
 
 - **跨会话全文**：用户提问、助手正文、思考过程、工具输入 / 输出；排除 base64 附件与文件正文。
-- **精确优先**：FTS5 trigram（≥3 字符）+ 1–2 字符 `LIKE` 兜底，BM25 只负责排序。
+- **精确优先**：FTS5 trigram（≥3 字符）+ 1–2 字短词 FTS 索引（隔字符 trigram，元数据缓存、首屏 snippet 懒读正文）。
 - **本地闭环**：旁路索引，只读源库，查询期零模型调用；索引可删可重建。
 - **只读回放**：命中会话整段分页加载，不写回源库。
 - **GUI / TUI 共用一套 RPC**：`search` / `read` / `summary` / `stream` / `status`。
@@ -189,7 +189,7 @@ pnpm install      # 只有开发依赖；运行时依赖为 0（TUI 源码直载
 
 | 层 | 手段 | 状态 |
 | --- | --- | --- |
-| L0 精确 | FTS5 trigram（≥3 字符）；1–2 字符走 `LIKE` 兜底 | 已实现 |
+| L0 精确 | FTS5 trigram（≥3 字符）；1–2 字走短词 FTS 索引（`segment_short_fts`） | 已实现 |
 | L1 排序 | BM25 + 段/会话 RRF(k=60) | 已实现 |
 | L2 语义 | `opencode-mem` 向量检索 | **未实现**（仅摘要读取） |
 
@@ -270,7 +270,7 @@ docs/                  方案、交接与实现记录
 pnpm lint            # oxlint（0 告警基线）
 pnpm typecheck       # tsc --noEmit（覆盖 plugin 根下的 ts/tsx）
 pnpm typecheck:gui   # Psychoscript GUI 单独类型检查（plugin/gui/tsconfig.json）
-pnpm test            # node --test，133 项
+pnpm test            # node --test，135 项
 ```
 
 运行时依赖为 0；`devDependencies` 只用于类型与 lint。Psychoscript GUI 零构建（`plugin/gui/` 源文件

@@ -94,6 +94,8 @@ export const FILTERS: readonly FilterOption[] = [
 ];
 
 export const SEARCH_LIMIT = 100;
+/** 搜索列表只给首屏若干条读正文生成 snippet（冷盘随机读 100 条会让首屏等数秒）；其余选中时由详情 read 补。 */
+export const SEARCH_SNIPPET_LIMIT = 10;
 export const SEARCH_DEBOUNCE_MS = 120;
 export const PREVIEW_LINES = 20;
 export const DISPLAY_CHARS = 2000;

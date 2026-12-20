@@ -5,6 +5,8 @@ import { join } from "node:path";
 import test from "node:test";
 
 import {
+  deleteIndexMessage,
+  getMeta,
   indexStatus,
   openIndex,
   readSegment,
@@ -224,4 +226,84 @@ test("摘要首尾片段查询走复合索引，旧索引写打开自动补建",
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+
+test("短词索引随更新/删除同步，旧 v5 写打开自动回填到 v7", () => {
+  const dir = mkdtempSync(join(tmpdir(), "oc-search-test-"));
+  const path = join(dir, "index.db");
+  let db;
+  try {
+    db = openIndex(path);
+    upsertSession(db, {
+      id: "ses_short",
+      title: "短词索引",
+      directory: "/workspace/short",
+      time_created: 1_000,
+      time_updated: 1_000,
+    });
+    const message = {
+      id: "msg_short",
+      sessionId: "ses_short",
+      type: "assistant",
+      timeCreated: 1_000,
+      timeUpdated: 1_000,
+      dataLength: 20,
+    };
+    replaceIndexMessage(db, message, [{ kind: "assistant", text: "向量检索与标量" }]);
+
+    assert.equal(getMeta(db, "schema_version"), "7");
+    assert.ok(searchSegments(db, "向量").items.length >= 1);
+    assert.ok(searchSegments(db, "检").items.length >= 1);
+
+    // 更新正文：旧 1–2 字词不再命中，新词命中。
+    replaceIndexMessage(db, message, [{ kind: "assistant", text: "标量计算" }]);
+    assert.equal(searchSegments(db, "向量").items.length, 0);
+    assert.ok(searchSegments(db, "标量").items.length >= 1);
+
+    // 删除消息：短词索引也清掉。
+    deleteIndexMessage(db, "msg_short");
+    assert.equal(searchSegments(db, "标量").items.length, 0);
+    db.close();
+
+    // 模拟旧 v5 索引（无短词表）：写打开时 SCHEMA 建表 + 迁移回填现有片段。
+    db = openIndex(path);
+    replaceIndexMessage(
+      db,
+      message,
+      [{ kind: "assistant", text: "旧库回填连接与检索" }],
+    );
+    db.exec(
+      "DROP TRIGGER IF EXISTS segment_short_ai; DROP TRIGGER IF EXISTS segment_short_ad; DROP TRIGGER IF EXISTS segment_short_au; DROP TABLE IF EXISTS segment_short_fts;",
+    );
+    setMeta(db, "schema_version", "5");
+    db.close();
+
+    db = openIndex(path);
+    assert.equal(getMeta(db, "schema_version"), "7");
+    assert.ok(searchSegments(db, "检索").items.length >= 1);
+    assert.ok(searchSegments(db, "连").items.length >= 1);
+    db.close();
+  } finally {
+    try {
+      db?.close();
+    } catch {}
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("短词/FTS 检索按 snippetLimit 只读首屏正文，其余候选留空待预览补", () => {
+  withIndex((db) => {
+    seed(db);
+    const full = searchSegments(db, "连接池", { limit: 100 });
+    assert.ok(full.items.length >= 2);
+    assert.ok(full.items.every((item) => item.snippet.includes("连接池")));
+
+    const limited = searchSegments(db, "连接池", { limit: 100, snippetLimit: 1 });
+    assert.equal(limited.items.length, full.items.length);
+    assert.ok(limited.items[0].snippet.includes("连接池"));
+    assert.equal(limited.items[1].snippet, "");
+    assert.equal(limited.items[1].matchStart, 0);
+    assert.equal(limited.items[1].matchEnd, 0);
+  });
 });

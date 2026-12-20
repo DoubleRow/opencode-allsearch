@@ -236,7 +236,7 @@ test("v4 → v5 迁移：补 gap 列并置重建待办，版本号正确", () =>
     db.close();
 
     const upgraded = openIndex(env.OC_SEARCH_INDEX);
-    assert.equal(getMeta(upgraded, "schema_version"), "5");
+    assert.equal(getMeta(upgraded, "schema_version"), "7");
     assert.equal(getMeta(upgraded, "rebuild_pending"), "1", "缺少 gap 标记需要一次重建补齐");
     const columns = upgraded.prepare("PRAGMA table_info(message)").all();
     assert.ok(columns.some((column) => String(column.name) === "gap"));
