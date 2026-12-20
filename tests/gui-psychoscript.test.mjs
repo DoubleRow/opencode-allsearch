@@ -17,7 +17,10 @@ import {
   mergeStreamItems,
   nextOffset,
   overlayLayout,
+  paginateText,
   previewText,
+  STREAM_LINE_PAGE,
+  wrapLongLines,
   roleLabel,
   selectionFor,
   selectionHit,
@@ -191,14 +194,45 @@ test("浮层卡片避让右侧详情栏并限制最大高度", () => {
   assert.ok(wide.maxCardHeight <= 760);
   assert.ok(wide.listMaxHeight > 0);
 
+  assert.equal(wide.filtersWrap, false);
+  assert.ok(wide.cardTop > 0 && wide.cardTop <= 64);
+  assert.equal(wide.listMaxHeight, wide.maxCardHeight - wide.chromeHeight);
+
   const narrow = overlayLayout({ viewportWidth: 800, viewportHeight: 600, panelWidth: 560 });
   assert.equal(narrow.panelWidth, 560);
   assert.ok(narrow.cardWidth <= 800 - 560 - 16);
   assert.ok(narrow.cardLeft + narrow.cardWidth <= 800 - 560);
   assert.ok(narrow.maxCardHeight <= 600 - 88);
+  assert.equal(narrow.filtersWrap, true);
+  assert.ok(narrow.chromeHeight > wide.chromeHeight);
 
   // 未开详情栏时按整窗居中。
   const full = overlayLayout({ viewportWidth: 1200, viewportHeight: 800, panelWidth: 0 });
   assert.equal(full.cardLeft, Math.round((1200 - 720) / 2));
   assert.equal(full.cardWidth, 720);
+});
+
+test("回放长文本按行与超长行分页，避免单个虚拟行节点过大", () => {
+  const chunks = wrapLongLines("a".repeat(4500), 2000);
+  assert.deepEqual(
+    chunks.map((line) => line.length),
+    [2000, 2000, 500],
+  );
+  assert.equal(chunks.join("").length, 4500);
+
+  const many = Array.from({ length: 130 }, (_, index) => `line-${index}`).join("\n");
+  const first = paginateText(many, 0, STREAM_LINE_PAGE);
+  assert.equal(first.total, 130);
+  assert.equal(first.lines.length, 120);
+  assert.equal(first.hasMore, true);
+  assert.equal(first.nextOffset, 120);
+  const second = paginateText(many, first.nextOffset, STREAM_LINE_PAGE);
+  assert.equal(second.lines.length, 10);
+  assert.equal(second.hasMore, false);
+  assert.equal(second.lines[9], "line-129");
+
+  const single = paginateText("x".repeat(5000), 0, STREAM_LINE_PAGE);
+  assert.equal(single.total, 3);
+  assert.equal(single.lines.join("").length, 5000);
+  assert.equal(single.hasMore, false);
 });

@@ -4,7 +4,7 @@
 新增能力走 MINOR，破坏性变更走 MAJOR。每个正式版本发布时同步更新 `package.json` 与 `plugin/package.json`
 的 `version`，并把「未发布」段落切成带日期的版本标题。条目按 `新增 / 变更 / 修复 / 移除 / 性能 / 文档` 归类。
 
-## 1.3.0 — 2026-12-19
+## 1.3.0 — 2026-12-20
 
 恢复 Desktop GUI：用 OpenCode 2.6 Psychoscript（contract 1.22）重写，替代 1.2.5 退役的旧
 SolidJS GUI。检索逻辑、索引、排序、片段格式未变。
@@ -12,9 +12,10 @@ SolidJS GUI。检索逻辑、索引、排序、片段格式未变。
 ### 新增
 
 - `plugin/gui/plugin.toml`（`id = "opencode-fine-search"`、`contract = "1.22"`、
-  `entry = "init.ts"`、`capabilities = ["server-rpc"]`）、`init.ts` 与 `model.ts`；
-  `plugin/package.json` 的 `./gui-experimental` 指向 `./gui/plugin.toml`，根
-  `package.json` 新增 `typecheck:gui`。
+  `entry = "init.ts"`、`capabilities = ["server-rpc"]`）、`init.ts`（控制器）、`model.ts`
+  （纯逻辑）、`types.ts` 与 `view-shared.ts` / `view-overlay.ts` / `view-stream.ts` /
+  `view-detail.ts` 渲染模块；`plugin/package.json` 的 `./gui-experimental` 指向
+  `./gui/plugin.toml`，根 `package.json` 新增 `typecheck:gui`。
 - **入口**：标题栏「全文」按钮（`AddTitlebarItem`，`alwaysInTitlebar`）、命令面板
   「全文检索：搜索全部会话」（`mod+shift+g`）与「状态与自检」命令。
 - **非模态搜索浮层**：`window.overlay` 插槽 + `ui.*` 语义 token（无 CSS 注入）；
@@ -25,45 +26,63 @@ SolidJS GUI。检索逻辑、索引、排序、片段格式未变。
   （`LLM > 记忆 > 自动`）、原文默认 20 行可展开、命中高亮、上一条 / 下一条、
   `System.CopyText` 复制原文、`Tabs.Open` 打开会话；摘要与原文各有加载/错误/重试态。
 - **只读回放**：`stream` 分页 40 条、加载更早/加载更后、锚点命中、思考默认收起、
-  单条 2000 字截断可展开全文，返回预览。
-- RPC 通过 `Server.RpcAsync("opencode-fine.search", method, input)` 调用并解包
-  `{ output }`（成功）与 `RpcError`（错误，展示到界面，不伪装空结果）。
-- 新增 `tests/gui-psychoscript.test.mjs` 8 项（清单/导出约束、筛选与步进、selection、
-  折叠/截断/高亮/标签、回放分页合并、消息分组/主角色、浮层几何避让）与
-  `tests/gui-runtime.test.mjs` 2 项（宿主模拟下的浮层/预览/两段式 Enter/回放分页交互），
-  测试总数 118 → **127**。
+  单条 2000 字截断可展开全文（展开后按 120 段分页、超长行每 2000 字分块），返回预览。
+- RPC 通过 `Server.RpcAsync("opencode-fine.search", method, input, { timeout })` 调用并解包
+  `{ output }`（成功）与 `RpcError`（错误，展示到界面，不伪装空结果）；搜索/回放 20 秒、
+  摘要/原文/状态 10 秒超时。
+- 新增 `tests/gui-psychoscript.test.mjs` 9 项（清单/导出约束、筛选与步进、selection、
+  折叠/截断/高亮/标签、回放分页合并、消息分组/主角色、浮层几何避让与筛选换行、
+  长文本分页分块）与 `tests/gui-runtime.test.mjs` 6 项（宿主模拟下的浮层/预览/两段式
+  Enter、详情缓存与窄栏、分页失败重试与锚点、过期结果/回调与关闭取消、悬停/键盘滚动分离），
+  测试总数 118 → **132**。
 
 ### 修复
 
 - 按旧 GUI 交互重写 Psychoscript GUI：浮层卡片按右侧详情栏宽度避让、遮罩让出详情栏
   （可点击/滚动面板，点浮层外关闭）、悬停/键盘选中 120ms 防抖预览、`↑↓` 到首尾停住。
 - 结果点击 / `Enter` 恢复两段式：第一次在右侧展开只读回放并在命中处锚定，同一条再次
-  `Enter` / 点击才打开会话标签并关闭浮层；未选中会话（首页）直接打开。
-- 详情栏：摘要按会话缓存、同会话切换命中不重复请求，换会话/原文加载时保留旧内容淡化
-  过渡；上一条/下一条同步结果选中；关闭按钮/复制原文/空态与重试保持显式状态。
+  `Enter` / 点击才打开会话标签并关闭浮层；未选中会话（首页）直接打开；从详情面板/回放
+  打开会话同样关闭浮层并清空旧选中。
+- 新搜索立即清空旧结果与旧预览，加载期 `Enter`/点击不可操作旧命中；延迟选中回调按
+  `query/filter/hostId/segmentId` 与递增序号校验；关闭浮层取消防抖/使在途响应失效，
+  重开时不会卡在 loading。
+- 详情栏：摘要改为会话级 Map 缓存（同会话切换/切回不重复请求），换会话显示自己的加载态
+  而非旧会话摘要；原文同会话切换保留淡化过渡、换会话不显示旧内容；输入框聚焦用有界
+  重试（20/60/140ms）并在面板打开/筛选后恢复，卡片与面板支持 `Enter`/`Esc`/方向键。
+- 结果列表：键盘导航与悬停分离，`scrollToIndex` 仅由键盘/新搜索/筛选驱动，悬停不清空
+  或抖动列表；`ui.virtualList` 用 `version` + `rowVersions` 只重建受影响行，浮层 Memo
+  版本不再随预览摘要/原文加载变化。
+- 浮层几何：卡片顶部与 chrome 高度按窗口/卡片宽度是否触发筛选换行计算；右侧面板展开、
+  收起、拖宽由 150ms 轻量轮询发现签名变化后重算（替代单次 360ms 假设）。
 - 只读回放：按消息分组渲染（不再逐片段平铺或暴露内部片段 id），用户/助手/思考/工具/
-  系统分样式；`ui.virtualList` 滚动锚定命中并保留加载更早后的位置与「加载更多」状态
-  （不再被更早页 `hasMore` 覆盖）；分页失败在面板内显式报错可重载；思考默认收起、
-  截断项展开全文/收起。
+  系统分样式；命中本身是思考片段时自动展开；加载更早后按新增块数平移阅读锚点并合并；
+  分页失败与初始失败分开，面板内显式报错且重试只重放失败页；展开全文分页渲染避免单行
+  生成海量节点。
+- 窄详情栏 / 移动端抽屉（`PanelProps.width`/`placement`）自适应：隐藏次要提示、项目与
+  时间纵向排列、按钮栏与回放顶栏允许换行。
 - 修正旧实现中用 `ui.box` 叠放多行内容导致文字重叠的问题，统一垂直用 `ui.col`、
   水平用 `ui.row`、`ui.box` 只用于分层/绝对定位。
 
 ### 变更
 
-- `plugin/package.json` 增加 `files`（含 `gui`）并暴露 Psychoscript GUI；依赖与 1.2.5
-  相同（`@opencode/*` 2.6.4、`@opentui/*` 0.9.18、`effect` 4.1.0、`solid-js` 1.9.18），
-  运行时不新增依赖。
+- `@opencode/{plugin,client,theme}` 2.6.4 → **2.6.6**（对齐宿主 `opencode v2.6.6`；
+  2.6.4 → 2.6.6 无 API 破坏，GUI contract 仍为 1.22）；`plugin/package.json` peer
+  `@opencode/plugin` 同步 2.6.6；`@opentui/*` 维持 0.9.18、`effect` 4.1.0、`solid-js` 1.9.18，
+  运行时不新增依赖；`pnpm-workspace.yaml` 的 `minimumReleaseAgeExclude` 追加 2.6.6 系列包。
+- `plugin/package.json` 增加 `files`（含 `gui`）并暴露 Psychoscript GUI；Psychoscript GUI
+  按 `init.ts`（控制器）/ `view-*.ts`（渲染）/ `model.ts`（纯逻辑）拆分，仍零构建。
 
 ### 文档
 
-- 新增 `docs/plan-gui-psychoscript.md`（M0 结论、API/信封、里程碑与待人工验收项）；
-  README 更新 GUI 章节、安装/信任说明、目录与开发命令。
+- 新增 `docs/plan-gui-psychoscript.md`（M0 结论、结构、API/信封、验收门禁与待人工验收项）；
+  README 更新 GUI 章节、交互口径、安装/信任说明、目录与开发命令。
 
 ### 说明
 
-- 自动化门禁（`typecheck` / `typecheck:gui` / `lint` / `test` 127）通过；桌面端首次加载的
-  信任弹窗与交互验收需在 OpenCode 2.6.4 Desktop 由用户确认（运行中的 Desktop 会缓存旧
-  package 导出，需重启应用或 Reload 插件）。
+- 自动化门禁（`typecheck` / `typecheck:gui` / `lint` / `test` 132）通过；桌面端加载后的
+  信任弹窗与真机交互验收需在 OpenCode 2.6.6 Desktop 由用户确认（改动 `plugin/gui/*`
+  会改变文件修订号，需要重新确认；运行中的 Desktop 会缓存旧 package 导出，需重启应用或
+  Reload 插件）。
 
 ## 1.2.5 — 2026-12-19
 

@@ -98,6 +98,17 @@ export const SEARCH_DEBOUNCE_MS = 120;
 export const PREVIEW_LINES = 20;
 export const DISPLAY_CHARS = 2000;
 export const STREAM_PAGE = 40;
+/** 回放长文本每次渲染的最大显示行数（按换行与超长行分块后的段数计）。 */
+export const STREAM_LINE_PAGE = 120;
+/** 单条超长行拆成不超过该字符数的段，避免单节点过大。 */
+export const STREAM_CHUNK_CHARS = 2000;
+/** 结果列表行高估算（virtualList 需要估计值，同时用于计算列表可见高度）。 */
+export const RESULT_ROW_HEIGHT = 48;
+export const PREVIEW_TITLEBAR_H = 44;
+export const PREVIEW_FILTER_ROW_H = 40;
+export const PREVIEW_FILTER_WRAP_H = 74;
+export const PREVIEW_FOOTER_H = 30;
+export const PREVIEW_DIVIDERS_H = 3;
 
 export function filterLabel(filter: OverlayFilter): string {
   return FILTERS.find((option) => option.id === filter)?.label ?? "全部";
@@ -300,14 +311,33 @@ export interface OverlayLayout {
   viewportHeight: number;
   panelWidth: number;
   cardLeft: number;
+  cardTop: number;
   cardWidth: number;
+  chromeHeight: number;
+  filtersWrap: boolean;
   maxCardHeight: number;
   listMaxHeight: number;
 }
 
+/** 浮层内部 chrome（顶栏/筛选/底栏/分隔线）的估算高度；无 DOM 测量时的确定性口径。 */
+export function overlayChromeHeight(cardWidth: number): { height: number; filtersWrap: boolean } {
+  const filtersWrap = cardWidth < 440;
+  const filters = filtersWrap ? PREVIEW_FILTER_WRAP_H : PREVIEW_FILTER_ROW_H;
+  return {
+    filtersWrap,
+    height:
+      PREVIEW_TITLEBAR_H +
+      filters +
+      PREVIEW_FOOTER_H +
+      PREVIEW_DIVIDERS_H +
+      8,
+  };
+}
+
 /**
  * 浮层卡片落位（Psychoscript 没有 DOM 测量，用窗口宽高与右侧面板宽度计算）：
- * 在剩余宽度里居中、最宽 720、右侧避让面板，卡片高度随内容但不超过窗口 74%。
+ * 在剩余宽度里居中、最宽 720、右侧避让面板；顶部让位随窗口高度收缩，
+ * chrome 高度按卡片宽度是否触发筛选换行计算，列表高度从卡片上限扣除。
  */
 export function overlayLayout(input: OverlayLayoutInput): OverlayLayout {
   const viewportWidth = Math.max(320, Math.round(Number(input.viewportWidth) || 0) || 1200);
@@ -323,20 +353,70 @@ export function overlayLayout(input: OverlayLayoutInput): OverlayLayout {
   const centered = Math.round((available - cardWidth) / 2);
   const limit = Math.max(8, available - cardWidth - 8);
   const cardLeft = Math.max(8, Math.min(centered, limit));
+  const cardTop = Math.max(12, Math.min(64, Math.round(viewportHeight * 0.08)));
+  const chrome = overlayChromeHeight(cardWidth);
   const maxCardHeight = Math.max(
     180,
-    Math.min(760, Math.round(viewportHeight * 0.74), viewportHeight - 88),
+    Math.min(760, Math.round(viewportHeight * 0.74), viewportHeight - cardTop - 24),
   );
-  const listMaxHeight = Math.max(80, maxCardHeight - 132);
+  const listMaxHeight = Math.max(80, maxCardHeight - chrome.height);
   return {
     viewportWidth,
     viewportHeight,
     panelWidth,
     cardLeft,
+    cardTop,
     cardWidth,
+    chromeHeight: chrome.height,
+    filtersWrap: chrome.filtersWrap,
     maxCardHeight,
     listMaxHeight,
   };
+}
+
+/** 将文本按换行拆行，并把超长行切成不超过 maxChars 的段，保证单节点大小有界。 */
+export function wrapLongLines(text: string, maxChars = STREAM_CHUNK_CHARS): string[] {
+  const source = String(text ?? "");
+  const size = Math.max(1, Math.trunc(Number(maxChars) || STREAM_CHUNK_CHARS));
+  const lines: string[] = [];
+  for (const raw of source.split("\n")) {
+    if (!raw) {
+      lines.push("");
+      continue;
+    }
+    if (raw.length <= size) {
+      lines.push(raw);
+      continue;
+    }
+    for (let index = 0; index < raw.length; index += size) {
+      lines.push(raw.slice(index, index + size));
+    }
+  }
+  return lines.length ? lines : [""];
+}
+
+export interface TextPage {
+  lines: string[];
+  total: number;
+  offset: number;
+  nextOffset: number;
+  hasMore: boolean;
+}
+
+/** 回放长文本分页：先拆行/切段，再按 offset+limit 取一段渲染。 */
+export function paginateText(
+  text: string,
+  offset = 0,
+  limit = STREAM_LINE_PAGE,
+  maxChars = STREAM_CHUNK_CHARS,
+): TextPage {
+  const all = wrapLongLines(text, maxChars);
+  const total = all.length;
+  const start = Math.max(0, Math.min(Math.trunc(Number(offset) || 0), total));
+  const size = Math.max(1, Math.trunc(Number(limit) || STREAM_LINE_PAGE));
+  const lines = all.slice(start, start + size);
+  const nextOffset = start + lines.length;
+  return { lines, total, offset: start, nextOffset, hasMore: nextOffset < total };
 }
 
 /** 分页「加载更多」是否还有后续：offset 是已加载首项下标，loaded 是当前已合并条数。 */

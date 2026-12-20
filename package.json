@@ -12,9 +12,9 @@
     "test": "node --test"
   },
   "devDependencies": {
-    "@opencode/client": "2.6.4",
-    "@opencode/plugin": "2.6.4",
-    "@opencode/theme": "2.6.4",
+    "@opencode/client": "2.6.6",
+    "@opencode/plugin": "2.6.6",
+    "@opencode/theme": "2.6.6",
     "@opentui/core": "0.9.18",
     "@opentui/solid": "0.9.18",
     "@types/node": "26.6.6",

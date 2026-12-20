@@ -48,11 +48,12 @@ registerHooks({
     if (specifier === "@opencode/plugin") return { url: pluginUrl, shortCircuit: true };
     if (specifier === "@opencode/ui") return { url: uiUrl, shortCircuit: true };
     if (
-      specifier === "./model" &&
+      specifier.startsWith("./") &&
+      !/\.[a-z0-9]+$/i.test(specifier) &&
       context.parentURL &&
-      context.parentURL.endsWith("/plugin/gui/init.ts")
+      context.parentURL.includes("/plugin/gui/")
     ) {
-      return { url: new URL("./model.ts", context.parentURL).href, shortCircuit: true };
+      return { url: new URL(`${specifier}.ts`, context.parentURL).href, shortCircuit: true };
     }
     return nextResolve(specifier, context);
   },
@@ -244,8 +245,8 @@ function createEnv(rpcHandler) {
   let routedId = "ses_a";
 
   const Server = {
-    async RpcAsync(rpcId, method, input) {
-      rpcCalls.push({ rpcId, method, input });
+    async RpcAsync(rpcId, method, input, options) {
+      rpcCalls.push({ rpcId, method, input, options });
       try {
         const output = await rpcHandler(method, input);
         return { ok: true, status: 200, json: { output }, error: "" };
@@ -625,6 +626,7 @@ test("GUI：搜索防抖、悬停预览、两段式 Enter 与避让详情栏", a
   assert.equal(searchCall.input.query, "连接池");
   assert.equal(searchCall.input.includeReasoning, true);
   assert.equal(searchCall.input.includeTools, true);
+  assert.equal(searchCall.options?.timeout, 20);
 
   // 选中 120ms 防抖后才打开详情并拉取摘要/原文。
   await wait(150);
@@ -638,6 +640,11 @@ test("GUI：搜索防抖、悬停预览、两段式 Enter 与避让详情栏", a
   assert.match(detailText, /连接池/);
   assert.equal(env.rpcCalls.filter((call) => call.method === "summary").length, 1);
   assert.equal(env.rpcCalls.filter((call) => call.method === "read").length, 1);
+  assert.equal(
+    env.rpcCalls.find((call) => call.method === "summary").options?.timeout,
+    10,
+  );
+  assert.equal(env.rpcCalls.find((call) => call.method === "read").options?.timeout, 10);
 
   // 浮层卡片避让右侧详情栏，遮罩只覆盖左侧区域。
   const overlay = env.renderOverlay();
@@ -679,6 +686,7 @@ test("GUI：搜索防抖、悬停预览、两段式 Enter 与避让详情栏", a
   const streamCall = env.rpcCalls.find((call) => call.method === "stream");
   assert.equal(streamCall.input.sessionId, "ses_b");
   assert.equal(streamCall.input.anchorSegmentId, 102);
+  assert.equal(streamCall.options?.timeout, 20);
   assert.equal(env.rpcCalls.filter((call) => call.method === "summary").length, 2);
 
   const streamDetail = env.renderDetail("ses_a");
@@ -708,6 +716,11 @@ test("GUI：搜索防抖、悬停预览、两段式 Enter 与避让详情栏", a
   });
   assert.equal(env.renderOverlay(), null);
   assert.equal(streamCalls, 1);
+
+  // 打开会话成功后清掉旧选中：详情栏不再残留上一会话的预览/回放。
+  const clearedDetail = collectText(env.renderDetail("ses_a"));
+  assert.match(clearedDetail, /在搜索浮层里选中一条结果/);
+  assert.doesNotMatch(clearedDetail, /会话乙回放|原文-102/);
 
   env.disposing.Fire("reload");
 });
@@ -869,15 +882,28 @@ test("GUI：详情上一条不重复拉摘要，回放分页保留更后状态�
   assert.equal(streamList.props.scrollToIndex, 6);
   assert.equal(streamList.props.count, 42);
 
-  // 思考默认收起，展开后看到正文。
+  // 命中在思考片段时自动展开，避免命中内容被默认收起隐藏。
   const blockRow = streamList.props.renderRow(6);
+  assert.match(collectText(blockRow), /第一段思考/);
   const thinkButton = findOne(
     blockRow,
     (node) => node.type === "button" && node.props?.key === "think-202",
   );
   assert.ok(thinkButton);
-  assert.match(thinkButton.props.text, /^▸ 思考过程/);
+  assert.match(thinkButton.props.text, /^▾ 思考过程/);
+
+  // 手动收起后可再展开。
   thinkButton.props.onPress({ kind: "press" });
+  const collapsedDetail = env.renderDetail("ses_a");
+  const collapsedList = findOne(collapsedDetail, (node) => node.type === "virtualList");
+  const collapsedBlock = collapsedList.props.renderRow(6);
+  assert.doesNotMatch(collectText(collapsedBlock), /第一段思考/);
+  const collapsedThink = findOne(
+    collapsedBlock,
+    (node) => node.type === "button" && node.props?.key === "think-202",
+  );
+  assert.match(collapsedThink.props.text, /^▸ 思考过程/);
+  collapsedThink.props.onPress({ kind: "press" });
   const expandedDetail = env.renderDetail("ses_a");
   const expandedList = findOne(expandedDetail, (node) => node.type === "virtualList");
   const expandedBlock = expandedList.props.renderRow(6);
@@ -919,6 +945,8 @@ test("GUI：详情上一条不重复拉摘要，回放分页保留更后状态�
   const mergedDetail = env.renderDetail("ses_a");
   const mergedList = findOne(mergedDetail, (node) => node.type === "virtualList");
   assert.equal(mergedList.props.count, 82);
+  // prepend 40 块后，原首可见行（命中块下标 6）平移到下标 46。
+  assert.equal(mergedList.props.scrollToIndex, 46);
   const afterBar = mergedList.props.renderRow(mergedList.props.count - 1);
   const loadAfter = findOne(
     afterBar,
@@ -926,6 +954,543 @@ test("GUI：详情上一条不重复拉摘要，回放分页保留更后状态�
   );
   assert.equal(loadAfter.props.disabled, false);
   assert.equal(streamRequests, 2);
+
+  env.disposing.Fire("reload");
+});
+
+test("GUI：新搜索清空旧结果，旧选中回调与关闭后的在途响应失效", async () => {
+  const itemA = {
+    segmentId: 301,
+    sessionId: "ses_a",
+    messageId: "ma",
+    kind: "assistant",
+    ts: 10,
+    title: "会话甲",
+    directory: "/work/alpha",
+    snippet: "甲命中",
+    matchStart: 0,
+    matchEnd: 1,
+    score: 1,
+  };
+  const itemB = {
+    segmentId: 302,
+    sessionId: "ses_b",
+    messageId: "mb",
+    kind: "assistant",
+    ts: 20,
+    title: "会话乙",
+    directory: "/work/beta",
+    snippet: "乙命中",
+    matchStart: 0,
+    matchEnd: 1,
+    score: 1,
+  };
+  const slowPending = [];
+  let slowCalls = 0;
+  const rpc = async (method, input) => {
+    if (method === "search") {
+      if (input.query === "甲") {
+        return { mode: "fts", query: input.query, terms: [input.query], candidates: 1, items: [itemA] };
+      }
+      if (input.query === "乙") {
+        return { mode: "fts", query: input.query, terms: [input.query], candidates: 1, items: [itemB] };
+      }
+      if (input.query === "慢查询") {
+        slowCalls += 1;
+        return await new Promise((resolve) => {
+          slowPending.push(resolve);
+        });
+      }
+    }
+    if (method === "summary") {
+      return {
+        source: "llm",
+        project: input.sessionId === "ses_a" ? "alpha" : "beta",
+        doing: `doing-${input.sessionId}`,
+        solved: `solved-${input.sessionId}`,
+        sessionCount: 1,
+        lastActive: 1,
+      };
+    }
+    if (method === "read") {
+      return {
+        segmentId: input.segmentId,
+        messageId: "m",
+        sessionId: "ses_a",
+        kind: "assistant",
+        ts: 1,
+        messageType: "assistant",
+        title: "t",
+        directory: "/work/alpha",
+        text: `原文-${input.segmentId}`,
+      };
+    }
+    throw new Error(`unexpected method ${method}`);
+  };
+
+  const env = createEnv(rpc);
+  env.openOverlay();
+  await wait(45);
+  assert.equal(env.editor.__isFocused(), true);
+
+  // 甲 结果到达后选中预览还在 120ms 防抖窗口内，立刻改词为 乙：旧回调必须作废。
+  env.editor.__setText("甲");
+  await wait(135);
+  assert.equal(env.rpcCalls.filter((call) => call.method === "search" && call.input.query === "甲").length, 1);
+  env.editor.__setText("乙");
+  await wait(10);
+
+  // 加载期旧结果已清空：列表不存在，Enter 不能打开会话/回放。
+  const loadingOverlay = env.renderOverlay();
+  assert.ok(loadingOverlay);
+  assert.equal(findOne(loadingOverlay, (node) => node.type === "virtualList"), undefined);
+  assert.match(collectText(loadingOverlay), /正在搜索…/);
+  const loadingField = findOne(loadingOverlay, (node) => node.type === "field");
+  loadingField.props.onSubmit({ kind: "submit" });
+  await wait(10);
+  assert.equal(env.tabOpens.length, 0);
+  assert.equal(env.rpcCalls.filter((call) => call.method === "stream").length, 0);
+
+  // 乙 搜索并选中后，详情只可能是 ses_b；甲 的旧回调没有写回 selection/summary。
+  await wait(270);
+  const detailB = collectText(env.renderDetail("ses_a"));
+  assert.match(detailB, /beta/);
+  assert.match(detailB, /doing-ses_b/);
+  assert.match(detailB, /原文-302/);
+  assert.doesNotMatch(detailB, /doing-ses_a|原文-301/);
+  assert.equal(
+    env.rpcCalls.filter((call) => call.method === "summary" && call.input.sessionId === "ses_a").length,
+    0,
+  );
+  assert.equal(
+    env.rpcCalls.filter((call) => call.method === "summary" && call.input.sessionId === "ses_b").length,
+    1,
+  );
+
+  // 在途搜索时关闭浮层：响应被丢弃；重开时从 idle 重新发起搜索，不会卡在 loading。
+  env.editor.__setText("慢查询");
+  await wait(140);
+  assert.equal(slowCalls, 1);
+  env.closeOverlay();
+  await wait(10);
+  slowPending[0]({ mode: "fts", query: "慢查询", terms: ["慢"], candidates: 0, items: [] });
+  await wait(30);
+  assert.equal(env.renderOverlay(), null);
+
+  env.openOverlay();
+  await wait(45);
+  assert.equal(env.editor.__isFocused(), true);
+  const reopenedOverlay = env.renderOverlay();
+  assert.ok(reopenedOverlay);
+  assert.match(collectText(reopenedOverlay), /正在搜索…/);
+  await wait(100);
+  assert.equal(slowCalls, 2);
+
+  env.disposing.Fire("reload");
+});
+
+test("GUI：摘要按会话缓存、换会话不显示旧摘要/原文，窄详情栏响应式", async () => {
+  const items = [
+    {
+      segmentId: 401,
+      sessionId: "ses_a",
+      messageId: "m1",
+      kind: "assistant",
+      ts: 10,
+      title: "会话甲",
+      directory: "/work/alpha",
+      snippet: "连接池甲",
+      matchStart: 0,
+      matchEnd: 3,
+      score: 1,
+    },
+    {
+      segmentId: 402,
+      sessionId: "ses_b",
+      messageId: "m2",
+      kind: "tool",
+      ts: 20,
+      title: "会话乙",
+      directory: "/work/beta",
+      snippet: "连接池乙",
+      matchStart: 0,
+      matchEnd: 3,
+      score: 1,
+    },
+  ];
+  const pendingB = { summary: null, read: null };
+  const summaryCalls = [];
+  const readCalls = [];
+  const rpc = async (method, input) => {
+    if (method === "search") {
+      return { mode: "fts", query: input.query, terms: [input.query], candidates: 2, items };
+    }
+    if (method === "summary") {
+      summaryCalls.push(input.sessionId);
+      if (input.sessionId === "ses_b") {
+        return await new Promise((resolve) => {
+          pendingB.summary = resolve;
+        });
+      }
+      return {
+        source: "llm",
+        project: "alpha",
+        doing: "doing-ses_a",
+        solved: "solved-ses_a",
+        sessionCount: 1,
+        lastActive: 1,
+      };
+    }
+    if (method === "read") {
+      readCalls.push(input.segmentId);
+      if (input.segmentId === 402) {
+        return await new Promise((resolve) => {
+          pendingB.read = resolve;
+        });
+      }
+      return {
+        segmentId: input.segmentId,
+        messageId: "m1",
+        sessionId: "ses_a",
+        kind: "assistant",
+        ts: 1,
+        messageType: "assistant",
+        title: "会话甲",
+        directory: "/work/alpha",
+        text: "原文-401",
+      };
+    }
+    throw new Error(`unexpected method ${method}`);
+  };
+
+  const env = createEnv(rpc);
+  env.openOverlay();
+  await wait(45);
+  env.editor.__setText("连接池");
+  await wait(160);
+  await wait(150);
+  let detail = collectText(env.renderDetail("ses_a"));
+  assert.match(detail, /doing-ses_a/);
+  assert.match(detail, /原文-401/);
+  assert.deepEqual(summaryCalls, ["ses_a"]);
+
+  // 悬停切到 ses_b：摘要/原文都还在加载，不应显示 ses_a 的旧内容。
+  let overlay = env.renderOverlay();
+  let results = findOne(overlay, (node) => node.type === "virtualList");
+  results.props.renderRow(1).props.onHover({ kind: "hover", entered: true });
+  await wait(150);
+  detail = collectText(env.renderDetail("ses_a"));
+  assert.match(detail, /正在加载摘要…/);
+  assert.match(detail, /正在加载原文…/);
+  assert.doesNotMatch(detail, /doing-ses_a|原文-401/);
+
+  pendingB.summary({
+    source: "memory",
+    project: "beta",
+    doing: "doing-ses_b",
+    solved: "solved-ses_b",
+    sessionCount: 1,
+    lastActive: 1,
+  });
+  pendingB.read({
+    segmentId: 402,
+    messageId: "m2",
+    sessionId: "ses_b",
+    kind: "tool",
+    ts: 1,
+    messageType: "tool",
+    title: "会话乙",
+    directory: "/work/beta",
+    text: "原文-402",
+  });
+  await wait(30);
+  detail = collectText(env.renderDetail("ses_a"));
+  assert.match(detail, /doing-ses_b/);
+  assert.match(detail, /原文-402/);
+  assert.match(detail, /记忆/);
+
+  // 切回 ses_a：摘要命中缓存不再请求。
+  overlay = env.renderOverlay();
+  results = findOne(overlay, (node) => node.type === "virtualList");
+  results.props.renderRow(0).props.onHover({ kind: "hover", entered: true });
+  await wait(150);
+  await wait(20);
+  assert.equal(summaryCalls.filter((sid) => sid === "ses_a").length, 1);
+  assert.equal(summaryCalls.filter((sid) => sid === "ses_b").length, 1);
+  detail = collectText(env.renderDetail("ses_a"));
+  assert.match(detail, /doing-ses_a/);
+  assert.match(detail, /原文-401/);
+
+  // 窄详情栏/移动端抽屉：隐藏底部提示，主要按钮仍可用。
+  const narrowDetail = collectText(
+    env.renderDetail("ses_a", { width: 320, placement: "mobile" }),
+  );
+  assert.match(narrowDetail, /打开会话/);
+  assert.match(narrowDetail, /复制原文/);
+  assert.doesNotMatch(narrowDetail, /Esc 关闭/);
+  const wideDetail = collectText(env.renderDetail("ses_a", { width: 480, placement: "side" }));
+  assert.match(wideDetail, /Esc 关闭/);
+
+  env.disposing.Fire("reload");
+});
+
+test("GUI：回放分页失败内联报错可重试，加载更早保留阅读锚点", async () => {
+  const item = {
+    segmentId: 501,
+    sessionId: "ses_a",
+    messageId: "m1",
+    kind: "assistant",
+    ts: 10,
+    title: "会话甲",
+    directory: "/work/alpha",
+    snippet: "首块命中",
+    matchStart: 0,
+    matchEnd: 2,
+    score: 1,
+  };
+  let beforeAttempts = 0;
+  const rpc = async (method, input) => {
+    if (method === "search") {
+      return { mode: "fts", query: input.query, terms: [input.query], candidates: 1, items: [item] };
+    }
+    if (method === "summary") {
+      return {
+        source: "auto",
+        project: "alpha",
+        doing: "doing",
+        solved: "solved",
+        sessionCount: 1,
+        lastActive: 1,
+      };
+    }
+    if (method === "read") {
+      return { segmentId: input.segmentId, text: "原文-501" };
+    }
+    if (method === "stream") {
+      if (input.offset === undefined) {
+        return {
+          sessionId: "ses_a",
+          title: "会话甲",
+          directory: "/work/alpha",
+          total: 10,
+          anchorIndex: 0,
+          offset: 5,
+          hasMore: true,
+          items: [
+            { segmentId: 501, messageId: "m1", kind: "assistant", ts: 5, text: "首块", truncated: false, length: 2 },
+            { segmentId: 502, messageId: "m2", kind: "assistant", ts: 6, text: "命中块", truncated: false, length: 3 },
+            { segmentId: 503, messageId: "m3", kind: "assistant", ts: 7, text: "末块", truncated: false, length: 2 },
+          ],
+        };
+      }
+      if (input.offset === 0) {
+        beforeAttempts += 1;
+        if (beforeAttempts === 1) throw new Error("网络中断");
+        return {
+          sessionId: "ses_a",
+          title: "会话甲",
+          directory: "/work/alpha",
+          total: 10,
+          anchorIndex: 0,
+          offset: 0,
+          hasMore: true,
+          items: [
+            { segmentId: 490, messageId: "m0a", kind: "assistant", ts: 1, text: "更早A", truncated: false, length: 3 },
+            { segmentId: 491, messageId: "m0b", kind: "assistant", ts: 2, text: "更早B", truncated: false, length: 3 },
+          ],
+        };
+      }
+    }
+    throw new Error(`unexpected method ${method}`);
+  };
+
+  const env = createEnv(rpc);
+  env.openOverlay();
+  await wait(45);
+  env.editor.__setText("首块");
+  await wait(160);
+  await wait(150);
+
+  const openStream = findOne(
+    env.renderDetail("ses_a"),
+    (node) => node.type === "button" && node.props?.key === "open-stream",
+  );
+  openStream.props.onPress({ kind: "press" });
+  await wait(20);
+  let detail = env.renderDetail("ses_a");
+  let list = findOne(detail, (node) => node.type === "virtualList");
+  assert.equal(list.props.count, 5);
+  assert.equal(list.props.scrollToIndex, 1);
+
+  // 模拟用户实际滚动：首可见行变为下标 2。
+  list.props.onVisibleRows({ kind: "visible-rows", first: 2, last: 4 });
+
+  // 第一次加载更早失败：保留已加载内容并在面板内显示错误，不整段重载。
+  const beforeButton = findOne(
+    list.props.renderRow(0),
+    (node) => node.type === "button" && node.props?.key === "load-before",
+  );
+  assert.equal(beforeButton.props.disabled, false);
+  beforeButton.props.onPress({ kind: "press" });
+  await wait(20);
+  detail = env.renderDetail("ses_a");
+  assert.match(collectText(detail), /分页加载失败：网络中断/);
+  list = findOne(detail, (node) => node.type === "virtualList");
+  assert.ok(list);
+  assert.equal(list.props.count, 5);
+  assert.equal(
+    env.rpcCalls.filter((call) => call.method === "stream" && call.input.offset === undefined).length,
+    1,
+  );
+
+  // 重试只重放失败的这一页；成功后 prepend 两块，原首可见行 2 平移为 4。
+  const retry = findOne(
+    detail,
+    (node) => node.type === "button" && node.props?.text === "重试",
+  );
+  assert.ok(retry);
+  retry.props.onPress({ kind: "press" });
+  await wait(20);
+  detail = env.renderDetail("ses_a");
+  const text = collectText(detail);
+  assert.doesNotMatch(text, /分页加载失败/);
+  list = findOne(detail, (node) => node.type === "virtualList");
+  assert.equal(list.props.count, 7);
+  assert.equal(list.props.scrollToIndex, 4);
+  assert.equal(beforeAttempts, 2);
+  assert.equal(
+    env.rpcCalls.filter((call) => call.method === "stream" && call.input.offset === undefined).length,
+    1,
+  );
+  const afterRow = list.props.renderRow(list.props.count - 1);
+  const afterButton = findOne(
+    afterRow,
+    (node) => node.type === "button" && node.props?.key === "load-after",
+  );
+  assert.equal(afterButton.props.disabled, false);
+  const beforeRow = list.props.renderRow(0);
+  const beforeAgain = findOne(
+    beforeRow,
+    (node) => node.type === "button" && node.props?.key === "load-before",
+  );
+  assert.equal(beforeAgain.props.disabled, true);
+
+  env.disposing.Fire("reload");
+});
+
+test("GUI：悬停不驱动结果列表滚动，键盘导航才更新 scrollToIndex；搜索失败可重试", async () => {
+  const items = [
+    {
+      segmentId: 601,
+      sessionId: "ses_a",
+      messageId: "m1",
+      kind: "assistant",
+      ts: 10,
+      title: "会话甲",
+      directory: "/work/alpha",
+      snippet: "连接池一",
+      matchStart: 0,
+      matchEnd: 3,
+      score: 1,
+    },
+    {
+      segmentId: 602,
+      sessionId: "ses_b",
+      messageId: "m2",
+      kind: "tool",
+      ts: 20,
+      title: "会话乙",
+      directory: "/work/beta",
+      snippet: "连接池二",
+      matchStart: 0,
+      matchEnd: 3,
+      score: 1,
+    },
+    {
+      segmentId: 603,
+      sessionId: "ses_a",
+      messageId: "m3",
+      kind: "reasoning",
+      ts: 30,
+      title: "会话甲",
+      directory: "/work/alpha",
+      snippet: "连接池三",
+      matchStart: 0,
+      matchEnd: 3,
+      score: 1,
+    },
+  ];
+  let fail = true;
+  const rpc = async (method, input) => {
+    if (method === "search") {
+      if (input.query === "坏词" && fail) throw new Error("索引超时");
+      return { mode: "fts", query: input.query, terms: [input.query], candidates: 3, items };
+    }
+    if (method === "summary") {
+      return {
+        source: "llm",
+        project: "alpha",
+        doing: "doing",
+        solved: "solved",
+        sessionCount: 1,
+        lastActive: 1,
+      };
+    }
+    if (method === "read") {
+      return { segmentId: input.segmentId, text: `原文-${input.segmentId}` };
+    }
+    throw new Error(`unexpected method ${method}`);
+  };
+
+  const env = createEnv(rpc);
+  env.openOverlay();
+  await wait(45);
+  env.editor.__setText("坏词");
+  await wait(160);
+  let overlay = env.renderOverlay();
+  assert.match(collectText(overlay), /搜索失败：索引超时/);
+  assert.equal(findOne(overlay, (node) => node.type === "virtualList"), undefined);
+  const retry = findOne(
+    overlay,
+    (node) => node.type === "button" && node.props?.text === "重试",
+  );
+  assert.ok(retry);
+  fail = false;
+  retry.props.onPress({ kind: "press" });
+  await wait(140);
+  await wait(140);
+
+  overlay = env.renderOverlay();
+  let results = findOne(overlay, (node) => node.type === "virtualList");
+  assert.ok(results);
+  assert.equal(results.props.scrollToIndex, 0);
+  assert.equal(results.props.rowVersions[0], "active");
+
+  // 悬停：active 变到行 1，但 scrollToIndex 清空（不拉着列表滚），只重建受影响行。
+  results.props.renderRow(1).props.onHover({ kind: "hover", entered: true });
+  await wait(10);
+  overlay = env.renderOverlay();
+  results = findOne(overlay, (node) => node.type === "virtualList");
+  assert.equal(results.props.scrollToIndex, undefined);
+  assert.equal(results.props.rowVersions[1], "active");
+  assert.equal(results.props.rowVersions[0], "plain");
+
+  // 键盘导航才写 scrollToIndex：Active 1 上移回 0，再下移到 1。
+  env.editor.__pressKey("ArrowUp");
+  await wait(10);
+  results = findOne(env.renderOverlay(), (node) => node.type === "virtualList");
+  assert.equal(results.props.scrollToIndex, 0);
+  env.editor.__pressKey("ArrowDown");
+  await wait(10);
+  results = findOne(env.renderOverlay(), (node) => node.type === "virtualList");
+  assert.equal(results.props.scrollToIndex, 1);
+
+  // 再悬停到行 2：scrollToIndex 再次清空。
+  results.props.renderRow(2).props.onHover({ kind: "hover", entered: true });
+  await wait(10);
+  results = findOne(env.renderOverlay(), (node) => node.type === "virtualList");
+  assert.equal(results.props.scrollToIndex, undefined);
+  assert.equal(results.props.rowVersions[2], "active");
 
   env.disposing.Fire("reload");
 });

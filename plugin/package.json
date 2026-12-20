@@ -4,7 +4,14 @@
   "description": "OpenCode 会话全文检索插件：旁路 FTS5 索引 + Desktop Psychoscript GUI / TUI 入口",
   "type": "module",
   "license": "MIT",
-  "files": ["gui", "*.ts", "*.tsx", "*.mjs", "*.json", "*.toml"],
+  "files": [
+    "gui",
+    "*.ts",
+    "*.tsx",
+    "*.mjs",
+    "*.json",
+    "*.toml"
+  ],
   "exports": {
     ".": "./index.ts",
     "./rpc": "./rpc.ts",
@@ -13,7 +20,7 @@
     "./package.json": "./package.json"
   },
   "peerDependencies": {
-    "@opencode/plugin": "2.6.4",
+    "@opencode/plugin": "2.6.6",
     "@opentui/core": ">=0.9.18",
     "@opentui/solid": ">=0.9.18",
     "solid-js": ">=1.9.0"
