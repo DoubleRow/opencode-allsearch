@@ -463,16 +463,16 @@ function scheduleBackgroundSync(delay = 0) {
 
 let isolatedSync = null;
 let isolatedChild = null;
-process.once("SIGTERM", () => {
-  if (isolatedChild) {
-    try {
-      isolatedChild.kill("SIGTERM");
-    } catch {
-      // 子进程可能已经退出。
-    }
+
+function stopIsolatedChild() {
+  if (!isolatedChild) return;
+  try {
+    isolatedChild.kill("SIGTERM");
+  } catch {
+    // 子进程可能已经退出。
   }
-  process.exit(0);
-});
+  isolatedChild = null;
+}
 
 /** 在独立 node 子进程跑一轮增量同步，主 worker 保持即时响应检索/预览。 */
 function runIsolatedSync() {
@@ -495,7 +495,10 @@ function runIsolatedSync() {
     child.stderr.on("data", (chunk) => {
       stderr += chunk;
     });
-    child.on("error", (error) => reject(error));
+    child.on("error", (error) => {
+      if (isolatedChild === child) isolatedChild = null;
+      reject(error);
+    });
     child.on("close", (code) => {
       if (isolatedChild === child) isolatedChild = null;
       if (code !== 0) {
@@ -1608,10 +1611,12 @@ async function main() {
 }
 
 process.on("SIGTERM", () => {
+  stopIsolatedChild();
   closeIndex();
   process.exit(0);
 });
 process.on("SIGINT", () => {
+  stopIsolatedChild();
   closeIndex();
   process.exit(0);
 });
