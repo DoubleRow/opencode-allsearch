@@ -4,7 +4,7 @@
 新增能力走 MINOR，破坏性变更走 MAJOR。每个正式版本发布时同步更新 `package.json` 与 `plugin/package.json`
 的 `version`，并把「未发布」段落切成带日期的版本标题。条目按 `新增 / 变更 / 修复 / 移除 / 性能 / 文档` 归类。
 
-## 1.3.0 — 2026-12-20
+## 1.3.0 — 2026-12-21
 
 恢复 Desktop GUI：用 OpenCode 2.6 Psychoscript（contract 1.22）重写，替代 1.2.5 退役的旧
 SolidJS GUI。检索逻辑、索引、排序、片段格式未变。
@@ -16,7 +16,8 @@ SolidJS GUI。检索逻辑、索引、排序、片段格式未变。
   （纯逻辑）、`types.ts` 与 `view-shared.ts` / `view-overlay.ts` / `view-stream.ts` /
   `view-detail.ts` 渲染模块；`plugin/package.json` 的 `./gui-experimental` 指向
   `./gui/plugin.toml`，根 `package.json` 新增 `typecheck:gui`。
-- **入口**：标题栏「全文」按钮（`AddTitlebarItem`，`alwaysInTitlebar`）、命令面板
+- **入口**：标题栏右侧蓝色放大镜图标按钮（`AddTitlebarItem`，`alwaysInTitlebar`；
+  宿主渲染为纯图标，悬停提示「全文检索（Ctrl/Cmd+Shift+G）」）、命令面板
   「全文检索：搜索全部会话」（`mod+shift+g`）与「状态与自检」命令。
 - **非模态搜索浮层**：`window.overlay` 插槽 + `ui.*` 语义 token（无 CSS 注入）；
   `ui.field` 输入（120ms 防抖调用 `search`，序号丢弃过期响应）、
@@ -92,9 +93,9 @@ SolidJS GUI。检索逻辑、索引、排序、片段格式未变。
 ### 说明
 
 - 自动化门禁（`typecheck` / `typecheck:gui` / `lint` / `test` 135）通过；桌面端加载后的
-  信任弹窗与真机交互验收需在 OpenCode 2.6.6 Desktop 由用户确认（改动 `plugin/gui/*`
-  会改变文件修订号，需要重新确认；运行中的 Desktop 会缓存旧 package 导出，需重启应用或
-  Reload 插件）。
+  信任弹窗与真机交互验收已在 OpenCode 2.6.6 Desktop 由用户确认。改动 `plugin/gui/*`
+  会改变文件修订号，需要重新确认信任并**完全退出重启 Desktop**（仅点 Reload 可能只保存
+  信任记录而不加载新窗口实例）。
 
 ## 1.2.5 — 2026-12-19
 

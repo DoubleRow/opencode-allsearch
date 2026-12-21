@@ -3,7 +3,7 @@
 把 OpenCode 本地会话库变成**可检索的资产**：正文、工具输出、思考过程都能搜；
 不切页面，在当前会话里就能看另一个会话的全文。
 
-当前版本 **1.3.0**（2026-12-19）· 变更见 [CHANGELOG](./CHANGELOG.md) · [Releases](https://github.com/DoubleRow/opencode-fine.search/releases)
+当前版本 **1.3.0**（2026-12-21）· 变更见 [CHANGELOG](./CHANGELOG.md) · [Releases](https://github.com/DoubleRow/opencode-fine.search/releases)
 
 [![更好的opencode搜索演示封面](docs/media/opencode-search-cover.png)](https://www.bilibili.com/video/BV1pd4t6XErW/)
 
@@ -86,7 +86,9 @@ pnpm install      # 只有开发依赖；运行时依赖为 0（TUI 源码直载
 - `./gui-experimental` → `gui/plugin.toml`（OpenCode 2.6 Psychoscript GUI，零构建源码）
 
 > OpenCode 2.6.x Desktop 首次加载本地插件时会要求确认来源与权限（本插件只申请
-> `server-rpc`）；改动 `plugin/gui/` 后在 Settings > Extensions > Plugins 点 Reload。
+> `server-rpc`）；改动 `plugin/gui/` 后修订号变化，需要在 Settings > Extensions > Plugins
+> 重新确认信任，并**完全退出重启 Desktop** 以确保新版本窗口插件加载（仅点 Reload 可能
+> 只保存信任记录而不替换正在运行的旧窗口实例）。
 > 旧 SolidJS GUI（legacy Electron `.cjs`）已在 1.2.5 退役，源码留档 `legacy/gui-solid/`。
 
 ---
@@ -95,7 +97,7 @@ pnpm install      # 只有开发依赖；运行时依赖为 0（TUI 源码直载
 
 ### 入口
 
-- 标题栏 **`全文`** 按钮（`AddTitlebarItem`，`alwaysInTitlebar: true`）
+- 标题栏右侧**蓝色放大镜图标按钮**（`AddTitlebarItem`，`alwaysInTitlebar: true`；宿主将标题栏项渲染为纯图标，悬停提示「全文检索（Ctrl/Cmd+Shift+G）」）
 - 命令面板：**全文检索：搜索全部会话**（`Ctrl/Cmd+Shift+G`）
 
 ### 交互
