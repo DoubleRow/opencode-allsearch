@@ -4,6 +4,66 @@
 新增能力走 MINOR，破坏性变更走 MAJOR。每个正式版本发布时同步更新 `package.json` 与 `plugin/package.json`
 的 `version`，并把「未发布」段落切成带日期的版本标题。条目按 `新增 / 变更 / 修复 / 移除 / 性能 / 文档` 归类。
 
+## 未发布
+
+### 新增
+
+- **大模型模糊搜索（GUI「智能模糊」模式，默认关闭）**：在搜索浮层筛选行增加独立的
+  `ui.segmented`「精确 / 智能模糊」开关；默认仍走原精确 `search`，RPC/排序/结果不变，
+  TUI/CLI 不受影响。开启后采用两段式「查询理解 → 本地粗召回 → 模型精筛」：
+  - 查询理解：`ctx.experimental.generate.text` 无状态调用，仅发送用户查询与当前日期，
+    要求严格 JSON（`terms` ≤8、`rewritten` ≤3、可选 `since/until`），超时 12s；
+  - 本地粗召回：`lib/index-db.mjs` 新增 `smartCandidates`（sidecar 方法 `smartCandidates`），
+    多词 OR、兼容 1–2 字短词 FTS 与 trigram FTS、可选时间/类型过滤、每会话最多 2 条、
+    最多 24 条候选、每段正文压缩为 ≤280 字；不新增 schema/索引字段；
+  - 模型精筛：仅发送原始查询与受预算约束的候选片段（总 prompt ≤8000 字符），要求返回
+    候选序号与短理由，最多 20 条，超时 15s；单次查询硬上限 2 次模型调用。
+  - 结果映射回现有 `SearchItem`（新增可选 `reason`），高亮改用 AI 理解关键词而非整句查询；
+    浮层展示「AI 理解」关键词、改写、实际使用模型与降级/空结果原因，详情栏显示「AI 理由」。
+  - 失败语义：查询理解/超时/非法 JSON → `llm_failed` 显式报错；精筛失败/非法 JSON →
+    `degraded=true` 返回本地候选并标注「AI 精筛失败，以下为本地候选」；索引未就绪/损坏 →
+    `not_ready`/`index_error`；合法空结果给出原因。查询理解与完整成功结果使用短 TTL LRU 缓存，
+    不缓存降级结果。
+- **模型选择（官方 API）**：优先级为插件设置固定覆盖 > 当前会话 `Composer.Model()` >
+  服务端 `ctx.model.default()`；只继承 provider/model id，不继承 reasoning 档位；不静默换模型。
+  Settings › Plugins 新增 `ctx.AddSetting` 设置项 + `ui.select`，与浮层模型下拉共用
+  `smart-model` 全局 Store（`plugin/gui/plugin.toml` 新增 `[[stores]]`），`Models.Changed` /
+  `Store.Changed` 刷新；切换模型自动重跑当前查询。
+- RPC 契约新增独立 `smartSearch`（`plugin/rpc.ts` 严格 schema，错误类型
+  `model_unavailable`/`llm_failed`/`not_ready`/`index_error`）；server 编排逻辑拆入纯模块
+  `plugin/smart.ts` 便于单测；`plugin/worker.mjs` 新增 `smartCandidates` 处理并纳入搜索串行队列。
+- 测试新增 `tests/smart-search.test.mjs`、`tests/smart-candidates.test.mjs`、
+  `tests/smart-gui-model.test.mjs`、`tests/smart-server-plugin.test.mjs`，并扩充
+  `tests/gui-runtime.test.mjs` 覆盖精确模式隔离、模型跟随/固定/默认回退、设置与浮层同步、
+  AI 关键词高亮、降级/空结果/错误重试、模式切换丢弃在途旧响应、server RPC 胶水与
+  worker `--serve` 分发；测试总数 135 → **161**。
+
+### 变更
+
+- `plugin/gui/init.ts` / `model.ts` / `types.ts` / `view-overlay.ts` / `view-detail.ts`：
+  增加搜索模式状态、智能搜索 350ms 防抖、序号丢弃过期响应、AI 元信息/错误/空/降级态、
+  模型栏与智能元信息行高度估算；精确模式保持原 120ms 防抖与 35s RPC 超时，`smartSearch` 55s。
+- `lib/index-db.mjs` 新增 `smartCandidates` 与候选片段截断；`searchSegments` 等精确路径未改动。
+- `AGENTS.md` 红线按任务确认修订：默认离线、仅显式智能模糊可发查询与有限候选给宿主模型；
+  禁止全库上传/本地向量推理/日志密钥泄露，保留原有只读、不改全局配置、不新增运行时依赖红线。
+
+### 文档
+
+- README 增补智能模糊使用方式、模型选择、预算/失败语义、检索分层与 RPC 说明；
+  新增 `docs/plan-smart-search.md` 记录架构、预算、探针与验收清单。
+
+### 说明
+
+- 版本差异核实：本机宿主为 OpenCode v2.6.7，实施前读取过本地 `@opencode/plugin` 2.6.7 类型，
+  所用 API（`ctx.experimental.generate.text`、`ctx.model.default()`、GUI `Composer.Model()`、
+  `Models.List()`、`Store.Value()`、`ctx.AddSetting`、`ui.select`、`ui.segmented`）均在
+  contract 1.22 内；尝试把 `package.json`/`plugin/package.json` 从 2.6.6 对齐到 2.6.7 时，
+  `pnpm install --offline` 报 `@opencode/ai@2.6.7` 无匹配版本（npmmirror 最新公开版为 2.6.6），
+  已回退版本声明，门禁在 2.6.6 类型与 lockfile 上通过。
+- Desktop 真机运行时【未验】：修改 `plugin/gui/*` 与新增 `[[stores]]` 后需在 Desktop 重新确认
+  信任并完全退出重启；两段式链路已用 mock/纯逻辑测试验证，真机探针步骤见
+  `docs/plan-smart-search.md`。
+
 ## 1.3.0 — 2026-12-21
 
 恢复 Desktop GUI：用 OpenCode 2.6 Psychoscript（contract 1.22）重写，替代 1.2.5 退役的旧

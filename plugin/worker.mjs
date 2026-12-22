@@ -36,6 +36,7 @@ import {
   searchSegments,
   sessionStream,
   setMeta,
+  smartCandidates,
   upsertSession,
   warmSearchCache,
   invalidateSearchCache,
@@ -1025,6 +1026,28 @@ async function doSearch(params = {}) {
   });
 }
 
+async function doSmartCandidates(params = {}) {
+  await ensureFresh({ force: params.forceSync === true });
+  const db = getIndex();
+  const terms = Array.isArray(params.terms)
+    ? params.terms
+        .slice(0, 16)
+        .map((term) => String(term ?? "").trim())
+        .filter(Boolean)
+    : [];
+  if (!terms.length) return { terms: [], matched: 0, candidates: [] };
+  const options = {
+    limit: Number(params.limit) || undefined,
+    maxPerSession: Number(params.maxPerSession) || undefined,
+    maxChars: Number(params.maxChars) || undefined,
+    since: Number(params.since) || undefined,
+    until: Number(params.until) || undefined,
+    includeReasoning: params.includeReasoning === true,
+    includeTools: params.includeTools !== false,
+  };
+  return smartCandidates(db, terms, options);
+}
+
 async function doStream(params = {}) {
   await ensureFresh();
   const db = getIndex();
@@ -1447,6 +1470,8 @@ async function handleRequest(request) {
       return runIsolatedSync();
     case "search":
       return doSearch(params);
+    case "smartCandidates":
+      return doSmartCandidates(params);
     case "summary":
       return doSummary(params);
     case "stream":
@@ -1552,7 +1577,7 @@ async function serve() {
     }
 
     inFlight += 1;
-    if (request?.method === "search") {
+    if (request?.method === "search" || request?.method === "smartCandidates") {
       searchQueue.push(request);
       void pumpSearchQueue();
     } else {

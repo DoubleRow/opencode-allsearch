@@ -1,7 +1,9 @@
 import type {
   OverlayFilter,
   SearchItem,
+  SearchMode,
   Selection,
+  SmartModelInfo,
   StreamItem,
   SummaryResult,
 } from "./model";
@@ -47,9 +49,18 @@ export interface GuiState {
   open: boolean;
   query: string;
   filter: OverlayFilter;
+  /** 精确搜索（默认）/ 大模型模糊搜索；关闭时完全走原精确流程。 */
+  searchMode: SearchMode;
   searchState: LoadState;
   searchError: string;
   items: SearchItem[];
+  /** 最近一次智能模糊结果的 AI 理解关键词、改写与降级信息。 */
+  smartTerms: string[];
+  smartRewritten: string[];
+  smartModelUsed: SmartModelInfo | null;
+  smartModelLabel: string;
+  smartDegraded: boolean;
+  smartReason: string;
   /** 结果内容版本，仅在结果替换时递增；用于列表重建判断。 */
   itemsRev: number;
   active: number;

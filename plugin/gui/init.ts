@@ -15,27 +15,40 @@
  */
 
 import plugin from "@opencode/plugin";
+import ui from "@opencode/ui";
 
 import {
   SEARCH_DEBOUNCE_MS,
   SEARCH_LIMIT,
   SEARCH_SNIPPET_LIMIT,
+  SMART_SEARCH_DEBOUNCE_MS,
+  SMART_SEARCH_LIMIT,
   STREAM_LINE_PAGE,
   STREAM_PAGE,
+  buildModelOptions,
   clampIndex,
+  effectiveSearchTerms,
   errorText,
   filterItems,
   hasMoreAfter,
   mergeStreamItems,
   nextOffset,
   overlayLayout,
+  resolveSmartModelChoice,
   selectionFor,
   selectionHit,
+  smartModelUsedLabel,
   stepIndex,
+  type CatalogModel,
+  type ComposerModel,
   type OverlayFilter,
   type ReadResult,
   type SearchItem,
+  type SearchMode,
   type SearchResult,
+  type SmartModelChrome,
+  type SmartModelInfo,
+  type SmartSearchResult,
   type StatusResult,
   type StreamItem,
   type StreamResult,
@@ -53,6 +66,7 @@ const PANEL_POLL_MS = 150;
 // 同时避免原先 10s 直接切断冷盘上的首次摘要/原文请求。
 const RPC_TIMEOUT_SECONDS = {
   search: 35,
+  smartSearch: 55,
   stream: 35,
   summary: 35,
   read: 35,
@@ -76,6 +90,10 @@ export default plugin.defineWindow((ctx) => {
   const Tabs = ctx.GetService("Tabs");
   const System = ctx.GetService("System");
   const Toast = ctx.GetService("Toast");
+  const Composer = ctx.GetService("Composer");
+  const Models = ctx.GetService("Models");
+  const Store = ctx.GetService("Store");
+  const smartModelStore = Store.Value<string>("smart-model", "");
 
   const repaint = ctx.CreateSignal();
   const refresh = () => repaint.Fire();
@@ -85,10 +103,17 @@ export default plugin.defineWindow((ctx) => {
     open: false,
     query: "",
     filter: "all",
+    searchMode: "exact",
     searchState: "idle",
     searchError: "",
     items: [],
     itemsRev: 0,
+    smartTerms: [],
+    smartRewritten: [],
+    smartModelUsed: null,
+    smartModelLabel: "",
+    smartDegraded: false,
+    smartReason: "",
     active: 0,
     scrollTarget: null,
 
@@ -121,6 +146,128 @@ export default plugin.defineWindow((ctx) => {
   let readSeq = 0;
   let streamSeq = 0;
   let streamGen = 0;
+  let modelsRev = 0;
+
+  // ---------- 智能模糊搜索：模型选择（固定 > 当前会话 > 宿主默认） ----------
+
+  function readStoredSmartModel(): string {
+    try {
+      const value = smartModelStore.Get();
+      return typeof value === "string" ? value : "";
+    } catch {
+      return "";
+    }
+  }
+
+  let lastSmartModelValue = readStoredSmartModel();
+
+  function readComposerModel(): ComposerModel | null {
+    try {
+      const current = Composer.Model();
+      if (!current || typeof current !== "object") return null;
+      const providerId =
+        typeof current.providerId === "string" ? current.providerId.trim() : "";
+      const modelId = typeof current.modelId === "string" ? current.modelId.trim() : "";
+      if (!providerId || !modelId) return null;
+      return {
+        providerId,
+        modelId,
+        name: typeof current.name === "string" ? current.name : undefined,
+        variant: typeof current.variant === "string" ? current.variant : undefined,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  function readCatalogModels(): CatalogModel[] {
+    try {
+      const list = Models.List();
+      if (!Array.isArray(list)) return [];
+      const result: CatalogModel[] = [];
+      for (const entry of list) {
+        if (!entry || typeof entry !== "object") continue;
+        const providerId =
+          typeof entry.providerId === "string" ? entry.providerId.trim() : "";
+        const modelId = typeof entry.modelId === "string" ? entry.modelId.trim() : "";
+        if (!providerId || !modelId) continue;
+        result.push({
+          providerId,
+          modelId,
+          name:
+            typeof entry.name === "string" && entry.name.trim()
+              ? entry.name.trim()
+              : modelId,
+          providerName:
+            typeof entry.providerName === "string" && entry.providerName.trim()
+              ? entry.providerName.trim()
+              : undefined,
+        });
+      }
+      return result;
+    } catch {
+      return [];
+    }
+  }
+
+  function smartModelChrome(): SmartModelChrome {
+    const stored = readStoredSmartModel();
+    const catalog = readCatalogModels();
+    const resolved = resolveSmartModelChoice(stored, readComposerModel(), catalog);
+    return {
+      value: resolved.choiceValue,
+      options: buildModelOptions(catalog, stored),
+      effectiveLabel: resolved.label,
+    };
+  }
+
+  function clearSmartMeta() {
+    state.smartTerms = [];
+    state.smartRewritten = [];
+    state.smartModelUsed = null;
+    state.smartModelLabel = "";
+    state.smartDegraded = false;
+    state.smartReason = "";
+  }
+
+  function onSmartModelChanged(value: string) {
+    const next = String(value ?? "");
+    if (next === lastSmartModelValue) {
+      refresh();
+      return;
+    }
+    lastSmartModelValue = next;
+    if (state.open && state.searchMode === "smart" && state.query.trim()) {
+      restartSearchNow();
+    }
+    refresh();
+  }
+
+  function setSmartModel(value: string) {
+    const next = String(value ?? "");
+    if (next === readStoredSmartModel()) return;
+    try {
+      smartModelStore.Set(next);
+    } catch (error) {
+      Toast.Error("保存模型设置失败", errorText(error) || "无法写入设置");
+      return;
+    }
+    const stored = readStoredSmartModel();
+    if (stored !== lastSmartModelValue) onSmartModelChanged(stored);
+    refresh();
+  }
+
+  smartModelStore.Changed.Connect((value) => {
+    onSmartModelChanged(typeof value === "string" ? value : readStoredSmartModel());
+  });
+  Models.Changed.Connect(() => {
+    modelsRev += 1;
+    refresh();
+  });
+
+  function buildModelOptionsFromServices(): { value: string; label: string }[] {
+    return buildModelOptions(readCatalogModels(), readStoredSmartModel());
+  }
 
   // ---------- 基础与 RPC ----------
 
@@ -332,6 +479,7 @@ export default plugin.defineWindow((ctx) => {
     if (!trimmed) {
       clearSearchTimer();
       searchSeq += 1;
+      clearSmartMeta();
       state.searchState = "idle";
       state.searchError = "";
       if (state.items.length) state.itemsRev += 1;
@@ -384,6 +532,7 @@ export default plugin.defineWindow((ctx) => {
     const seq = ++searchSeq;
     const trimmed = text.trim();
     if (!trimmed) {
+      clearSmartMeta();
       state.searchState = "idle";
       state.searchError = "";
       state.items = [];
@@ -394,6 +543,7 @@ export default plugin.defineWindow((ctx) => {
       return;
     }
     // 新查询发起时立刻清空旧结果与旧预览：防抖/RPC 期间旧结果不可再被 Enter/点击/悬停操作。
+    clearSmartMeta();
     state.searchState = "loading";
     state.searchError = "";
     state.items = [];
@@ -401,13 +551,48 @@ export default plugin.defineWindow((ctx) => {
     state.active = 0;
     state.scrollTarget = null;
     clearPreview();
+    const delay =
+      state.searchMode === "smart" ? SMART_SEARCH_DEBOUNCE_MS : SEARCH_DEBOUNCE_MS;
     searchTimer = later(() => {
       searchTimer = null;
       void runSearch(trimmed, seq);
-    }, SEARCH_DEBOUNCE_MS);
+    }, delay);
+  }
+
+  /** 立即按当前模式重跑已有查询（切模式/固定模型变更/retry），作废旧序号与旧结果。 */
+  function startSearchNow(text: string) {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    clearSearchTimer();
+    invalidateSelectTimer();
+    const seq = ++searchSeq;
+    clearSmartMeta();
+    state.searchState = "loading";
+    state.searchError = "";
+    state.items = [];
+    state.itemsRev += 1;
+    state.active = 0;
+    state.scrollTarget = null;
+    clearPreview();
+    void runSearch(trimmed, seq);
+    refresh();
+  }
+
+  function restartSearchNow() {
+    const text = state.query.trim();
+    if (!text) return;
+    startSearchNow(text);
   }
 
   async function runSearch(text: string, seq: number) {
+    if (state.searchMode === "smart") {
+      await runSmartSearch(text, seq);
+      return;
+    }
+    await runExactSearch(text, seq);
+  }
+
+  async function runExactSearch(text: string, seq: number) {
     try {
       const result = await callRpc<SearchResult>(
         "search",
@@ -451,20 +636,117 @@ export default plugin.defineWindow((ctx) => {
     }
   }
 
+  async function runSmartSearch(text: string, seq: number) {
+    try {
+      const catalog = readCatalogModels();
+      const choice = resolveSmartModelChoice(
+        readStoredSmartModel(),
+        readComposerModel(),
+        catalog,
+      );
+      const input: Record<string, unknown> = {
+        query: text,
+        limit: SMART_SEARCH_LIMIT,
+        includeReasoning: true,
+        includeTools: true,
+        snippetLimit: SEARCH_SNIPPET_LIMIT,
+      };
+      if (choice.request) input.model = choice.request;
+      const result = await callRpc<SmartSearchResult>(
+        "smartSearch",
+        input,
+        RPC_TIMEOUT_SECONDS.smartSearch,
+      );
+      if (seq !== searchSeq) return;
+      if (!result || !Array.isArray(result.items)) {
+        throw new Error("智能搜索结果格式异常");
+      }
+      state.items = result.items;
+      state.itemsRev += 1;
+      state.active = 0;
+      state.scrollTarget = 0;
+      state.searchState = "ready";
+      state.searchError = "";
+      state.smartTerms = Array.isArray(result.terms)
+        ? result.terms.filter((term): term is string => typeof term === "string" && Boolean(term))
+        : [];
+      state.smartRewritten = Array.isArray(result.rewritten)
+        ? result.rewritten.filter(
+            (term): term is string => typeof term === "string" && Boolean(term),
+          )
+        : [];
+      const rawModel = result.modelUsed as unknown;
+      let modelUsed: SmartModelInfo | null = null;
+      if (rawModel && typeof rawModel === "object") {
+        const record = rawModel as Record<string, unknown>;
+        if (typeof record.providerID === "string" && typeof record.id === "string") {
+          modelUsed = {
+            providerID: record.providerID,
+            id: record.id,
+            name:
+              typeof record.name === "string" && record.name
+                ? record.name
+                : `${record.providerID}/${record.id}`,
+            ...(typeof record.variant === "string" && record.variant
+              ? { variant: record.variant }
+              : {}),
+          };
+        }
+      }
+      state.smartModelUsed = modelUsed;
+      state.smartModelLabel =
+        smartModelUsedLabel(modelUsed, catalog) || smartModelChrome().effectiveLabel;
+      state.smartDegraded = result.degraded === true;
+      state.smartReason = typeof result.reason === "string" ? result.reason : "";
+      const hostId = state.open ? Sessions.Routed()?.id ?? null : null;
+      const list = filteredResults();
+      if (state.open && hostId && list.length) {
+        scheduleSelectForActive();
+      } else if (list.length === 0) {
+        clearPreview();
+        return;
+      }
+      refresh();
+    } catch (error) {
+      if (seq !== searchSeq) return;
+      state.items = [];
+      state.itemsRev += 1;
+      state.active = 0;
+      state.scrollTarget = null;
+      state.searchState = "error";
+      state.searchError = errorText(error) || "智能搜索失败";
+      clearSmartMeta();
+      clearPreview();
+    }
+  }
+
+  function setSearchMode(next: SearchMode) {
+    if (state.searchMode === next) return;
+    state.searchMode = next;
+    clearSmartMeta();
+    if (!state.query.trim()) {
+      clearSearchTimer();
+      invalidateSelectTimer();
+      searchSeq += 1;
+      state.searchState = "idle";
+      state.searchError = "";
+      state.items = [];
+      state.itemsRev += 1;
+      state.active = 0;
+      state.scrollTarget = null;
+      clearPreview();
+      refresh();
+      requestEditorFocus(false);
+      return;
+    }
+    startSearchNow(state.query.trim());
+    requestEditorFocus(false);
+  }
+
   function retrySearch() {
     const text = state.query.trim();
     if (!text) return;
-    clearSearchTimer();
-    invalidateSelectTimer();
-    const seq = ++searchSeq;
-    state.searchState = "loading";
-    state.searchError = "";
-    state.items = [];
-    state.itemsRev += 1;
-    state.active = 0;
-    state.scrollTarget = null;
-    clearPreview();
-    void runSearch(text, seq);
+    startSearchNow(text);
   }
 
   // ---------- 选中项与详情预览 ----------
@@ -478,15 +760,18 @@ export default plugin.defineWindow((ctx) => {
     const seq = selectSeq;
     const query = state.query.trim();
     const filter = state.filter;
+    const mode = state.searchMode;
+    const terms = effectiveSearchTerms(state.searchMode, state.smartTerms, state.query);
     const segmentId = item.segmentId;
     selectTimer = later(() => {
       selectTimer = null;
       if (seq !== selectSeq || !state.open) return;
       if (state.query.trim() !== query || state.filter !== filter) return;
+      if (state.searchMode !== mode) return;
       if ((Sessions.Routed()?.id ?? null) !== hostId) return;
       const cur = activeItem();
       if (!cur || cur.segmentId !== segmentId) return;
-      applySelection(cur, query, hitsFor(cur), hostId);
+      applySelection(cur, query, hitsFor(cur), hostId, terms);
     }, SELECT_DEBOUNCE_MS);
   }
 
@@ -553,16 +838,17 @@ export default plugin.defineWindow((ctx) => {
     query: string,
     hits: SearchItem[],
     hostId: string | null,
+    terms?: readonly string[],
   ) {
     invalidateSelectTimer();
 
     if (hostId) {
       state.selectionHostId = hostId;
-      state.selection = selectionFor(query, item, Date.now(), hits);
+      state.selection = selectionFor(query, item, Date.now(), hits, terms);
       ensureDetailPanel(hostId);
     } else {
       state.selectionHostId = null;
-      state.selection = selectionFor(query, item, Date.now(), hits);
+      state.selection = selectionFor(query, item, Date.now(), hits, terms);
     }
 
     state.expanded = false;
@@ -691,7 +977,13 @@ export default plugin.defineWindow((ctx) => {
       state.active = listIndex;
       state.scrollTarget = listIndex;
     }
-    applySelection(hit, selection.query, selection.hits, state.selectionHostId);
+    applySelection(
+      hit,
+      selection.query,
+      selection.hits,
+      state.selectionHostId,
+      selection.terms,
+    );
   }
 
   function toggleExpanded() {
@@ -1022,7 +1314,13 @@ export default plugin.defineWindow((ctx) => {
       return "open";
     }
 
-    applySelection(item, query, hits, hostId);
+    applySelection(
+      item,
+      query,
+      hits,
+      hostId,
+      effectiveSearchTerms(state.searchMode, state.smartTerms, state.query),
+    );
     startStream(item.sessionId, item.segmentId, key);
     if (state.open) requestEditorFocus(false);
     return "stream";
@@ -1106,6 +1404,8 @@ export default plugin.defineWindow((ctx) => {
     rowPress: onRowPress,
     submitActive: openActive,
     setFilter,
+    setSearchMode,
+    setSmartModel,
     retrySearch,
   };
 
@@ -1138,20 +1438,39 @@ export default plugin.defineWindow((ctx) => {
       const panelVisible =
         hostId !== "" && Layout.PanelState("detail", hostId) === "visible";
       const panelWidth = panelVisible ? Math.max(0, Layout.SideWidth()) : 0;
+      const smart = state.searchMode === "smart";
+      const smartMeta =
+        smart &&
+        state.searchState === "ready" &&
+        (state.smartTerms.length > 0 ||
+          state.smartReason.length > 0 ||
+          state.smartModelLabel.length > 0);
       const geometry = overlayLayout({
         viewportWidth: props.width ?? 0,
         viewportHeight: props.height ?? 0,
         panelWidth,
+        smart,
+        smartMeta,
       });
+      const chrome = smart ? smartModelChrome() : undefined;
       // 只用浮层自身状态作版本：预览摘要/原文加载引发的 refresh 不应重建浮层列表。
       const version = [
         state.open ? 1 : 0,
         state.query,
         state.filter,
+        state.searchMode,
         state.active,
         state.searchState,
         state.searchError,
         state.itemsRev,
+        state.smartTerms.join("\u0001"),
+        state.smartRewritten.join("\u0001"),
+        state.smartModelLabel,
+        state.smartDegraded ? 1 : 0,
+        state.smartReason,
+        chrome?.value ?? "",
+        chrome?.effectiveLabel ?? "",
+        modelsRev,
         geometry.viewportWidth,
         geometry.viewportHeight,
         geometry.panelWidth,
@@ -1163,7 +1482,7 @@ export default plugin.defineWindow((ctx) => {
         geometry.filtersWrap ? 1 : 0,
       ].join("|");
       return view.Memo("search-overlay", version, () =>
-        renderOverlay(state, editor, geometry, overlayActions),
+        renderOverlay(state, editor, geometry, overlayActions, chrome),
       );
     },
   });
@@ -1245,6 +1564,49 @@ export default plugin.defineWindow((ctx) => {
       } catch (error) {
         Toast.Error("全文检索不可用", errorText(error) || "sidecar 不可用");
       }
+    },
+  });
+
+  ctx.AddSetting({
+    id: "smart-model",
+    title: "大模型模糊搜索所用模型",
+    description:
+      "搜索浮层开启「智能模糊」时使用；默认跟随当前会话模型，固定后重启仍保留。",
+    keywords: "smart llm model 模糊 智能 模型",
+    render: (view) => {
+      const version = [
+        repaint.Version(),
+        smartModelStore.Version(),
+        readStoredSmartModel(),
+        modelsRev,
+        smartModelChrome().effectiveLabel,
+      ].join("|");
+      return view.Memo("smart-model-setting", version, () => {
+        const chrome = smartModelChrome();
+        const options = chrome.options.length
+          ? chrome.options
+          : buildModelOptionsFromServices();
+        return ui.settingsList(
+          { key: "smart-model-list", w: "full", title: "大模型模糊搜索" },
+          [
+            ui.settingsRow(
+              {
+                key: "smart-model-row",
+                id: "smart-model",
+                title: "所用模型",
+                description: `默认跟随当前会话模型；当前生效：${chrome.effectiveLabel}。固定选择会持久化。`,
+              },
+              ui.select({
+                key: "smart-model-setting-select",
+                w: 260,
+                value: chrome.value,
+                options,
+                onChange: (event) => setSmartModel(String(event.value ?? "")),
+              }),
+            ),
+          ],
+        );
+      });
     },
   });
 });

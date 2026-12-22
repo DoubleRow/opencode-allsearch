@@ -6,3 +6,7 @@ contract = "1.22"
 entry = "init.ts"
 description = "OpenCode 会话全文检索"
 capabilities = ["server-rpc"]
+
+[[stores]]
+name = "smart-model"
+scope = "global"

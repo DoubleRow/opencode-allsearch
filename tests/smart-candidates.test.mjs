@@ -1,0 +1,269 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+import {
+  openIndex,
+  readSegment,
+  replaceIndexMessage,
+  searchSegments,
+  setMeta,
+  smartCandidates,
+  upsertSession,
+} from "../lib/index-db.mjs";
+
+const WORKER = fileURLToPath(new URL("../plugin/worker.mjs", import.meta.url));
+
+function withIndex(fn) {
+  const dir = mkdtempSync(join(tmpdir(), "oc-smart-candidates-"));
+  const db = openIndex(join(dir, "index.db"));
+  try {
+    return fn(db);
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function addSession(db, id, title, ts) {
+  upsertSession(db, {
+    id,
+    title,
+    directory: `/workspace/${id}`,
+    time_created: ts,
+    time_updated: ts,
+  });
+}
+
+function addMessage(db, { id, sessionId, type = "assistant", time, segments }) {
+  replaceIndexMessage(
+    db,
+    {
+      id,
+      sessionId,
+      type,
+      timeCreated: time,
+      timeUpdated: time,
+      dataLength: 100,
+    },
+    segments.map((segment) => ({ kind: segment.kind, text: segment.text })),
+  );
+}
+
+function seed(db) {
+  addSession(db, "ses_a", "索引重建复盘", 1000);
+  addSession(db, "ses_b", "向量检索接入", 2000);
+  addSession(db, "ses_c", "老会话", 500);
+
+  addMessage(db, {
+    id: "msg_a1",
+    sessionId: "ses_a",
+    time: 1000,
+    segments: [
+      { kind: "assistant", text: "索引重建很慢时先检查磁盘占用，再切换到增量同步。" },
+      { kind: "reasoning", text: "思考：索引重建为什么慢" },
+      { kind: "tool", text: "rg 索引重建" },
+    ],
+  });
+  addMessage(db, {
+    id: "msg_a2",
+    sessionId: "ses_a",
+    time: 3000,
+    segments: [
+      { kind: "assistant", text: "后来把同步改成后台任务，连接池超时也一起解决。" },
+    ],
+  });
+  addMessage(db, {
+    id: "msg_a3",
+    sessionId: "ses_a",
+    time: 3500,
+    segments: [
+      {
+        kind: "assistant",
+        text: `索引重建第二次复盘：向量检索与连接池 ${"正文".repeat(120)}`,
+      },
+    ],
+  });
+  addMessage(db, {
+    id: "msg_b1",
+    sessionId: "ses_b",
+    type: "user",
+    time: 2000,
+    segments: [{ kind: "user", text: "向量化检索怎么接入" }],
+  });
+  addMessage(db, {
+    id: "msg_c1",
+    sessionId: "ses_c",
+    time: 500,
+    segments: [{ kind: "assistant", text: "很久以前讨论过连接池" }],
+  });
+}
+
+test("smartCandidates 多词 OR 与精确 AND 隔离", () =>
+  withIndex((db) => {
+    seed(db);
+    // 没有任何片段同时含「增量」和「向量」，精确 AND 应为空。
+    const exact = searchSegments(db, "增量 向量");
+    assert.equal(exact.items.length, 0);
+
+    const smart = smartCandidates(db, ["增量", "向量"], { limit: 24 });
+    assert.equal(smart.matched > 0, true);
+    const sessions = new Set(smart.candidates.map((item) => item.sessionId));
+    assert.ok(sessions.has("ses_a"));
+    assert.ok(sessions.has("ses_b"));
+    assert.ok(smart.candidates.some((item) => item.snippet.includes("增量")));
+    assert.ok(smart.candidates.some((item) => item.snippet.includes("向量")));
+  }));
+
+test("smartCandidates 兼容 1–2 字短词索引与混合词", () =>
+  withIndex((db) => {
+    seed(db);
+    const shortOnly = smartCandidates(db, ["向量"], { limit: 24 });
+    assert.ok(shortOnly.candidates.length >= 2);
+    assert.ok(shortOnly.candidates.every((item) => item.snippet.includes("向量")));
+
+    const mixed = smartCandidates(db, ["向量", "增量"], { limit: 24 });
+    const sessions = new Set(mixed.candidates.map((item) => item.sessionId));
+    assert.ok(sessions.has("ses_b"));
+    assert.ok(sessions.has("ses_a"));
+  }));
+
+test("smartCandidates 时间范围过滤与类型过滤", () =>
+  withIndex((db) => {
+    seed(db);
+    const ranged = smartCandidates(db, ["索引重建", "连接池"], {
+      limit: 24,
+      since: 2500,
+      until: 3200,
+    });
+    assert.ok(ranged.candidates.length >= 1);
+    for (const item of ranged.candidates) {
+      assert.ok(item.ts >= 2500 && item.ts <= 3200);
+    }
+    assert.ok(ranged.candidates.some((item) => item.sessionId === "ses_a" && item.kind === "assistant"));
+
+    const withoutReasoning = smartCandidates(db, ["索引重建"], { limit: 24 });
+    assert.ok(withoutReasoning.candidates.every((item) => item.kind !== "reasoning"));
+    const withReasoning = smartCandidates(db, ["索引重建"], {
+      limit: 24,
+      includeReasoning: true,
+    });
+    assert.ok(withReasoning.candidates.some((item) => item.kind === "reasoning"));
+
+    const withoutTools = smartCandidates(db, ["索引重建"], {
+      limit: 24,
+      includeTools: false,
+    });
+    assert.ok(withoutTools.candidates.every((item) => item.kind !== "tool"));
+    const withTools = smartCandidates(db, ["索引重建"], { limit: 24, includeTools: true });
+    assert.ok(withTools.candidates.some((item) => item.kind === "tool"));
+  }));
+
+test("smartCandidates 每会话最多两条保证多样性", () =>
+  withIndex((db) => {
+    seed(db);
+    const dbCandidates = smartCandidates(db, ["索引重建"], {
+      limit: 24,
+      maxPerSession: 2,
+      includeReasoning: true,
+    });
+    const bySession = new Map();
+    for (const item of dbCandidates.candidates) {
+      bySession.set(item.sessionId, (bySession.get(item.sessionId) ?? 0) + 1);
+    }
+    for (const count of bySession.values()) assert.ok(count <= 2);
+    assert.ok(dbCandidates.matched >= 4, "匹配总数应大于多样性截断后的候选数");
+    assert.ok(dbCandidates.candidates.length <= 2);
+
+    const limited = smartCandidates(db, ["索引重建"], {
+      limit: 1,
+      maxPerSession: 2,
+    });
+    assert.equal(limited.candidates.length, 1);
+  }));
+
+test("smartCandidates 候选正文受 maxChars 限制，回放仍读完整正文", () =>
+  withIndex((db) => {
+    addSession(db, "ses_long", "长文本", 100);
+    const fullText = `${"前缀内容".repeat(300)}关键命中词${"后缀内容".repeat(300)}`;
+    addMessage(db, {
+      id: "msg_long",
+      sessionId: "ses_long",
+      time: 100,
+      segments: [{ kind: "assistant", text: fullText }],
+    });
+    const result = smartCandidates(db, ["关键命中词"], { maxChars: 100 });
+    assert.equal(result.candidates.length, 1);
+    const item = result.candidates[0];
+    assert.ok(item.snippet.length <= 100, `snippet 长度 ${item.snippet.length} 应 ≤100`);
+    assert.match(item.snippet, /关键命中词/);
+    assert.ok(item.matchStart >= 0 && item.matchEnd > item.matchStart);
+    assert.equal(readSegment(db, item.segmentId).text, fullText);
+  }));
+
+test("smartCandidates 空词/非法入参安全返回空", () =>
+  withIndex((db) => {
+    seed(db);
+    assert.deepEqual(smartCandidates(db, [], {}), {
+      terms: [],
+      matched: 0,
+      candidates: [],
+    });
+    const weird = smartCandidates(db, ["   ", null, 12], { limit: -1 });
+    assert.ok(Array.isArray(weird.candidates));
+  }));
+
+test("worker --serve 分发 smartCandidates，队列与现有 search 互不破坏", () => {
+  const dir = mkdtempSync(join(tmpdir(), "oc-smart-worker-"));
+  const indexPath = join(dir, "index.db");
+  const db = openIndex(indexPath);
+  seed(db);
+  setMeta(db, "last_sync_at", Date.now());
+  db.close();
+  try {
+    const env = {
+      ...process.env,
+      OPENCODE_DB: join(dir, "unused-source.db"),
+      OC_SEARCH_INDEX: indexPath,
+    };
+    const payloads = [
+      {
+        id: 1,
+        method: "smartCandidates",
+        params: { terms: ["增量", "向量"], limit: 5, maxPerSession: 2, maxChars: 120 },
+      },
+      { id: 2, method: "search", params: { query: "连接池", limit: 5 } },
+    ];
+    const res = spawnSync(process.execPath, [WORKER, "--serve"], {
+      input: `${payloads.map((payload) => JSON.stringify(payload)).join("\n")}\n`,
+      encoding: "utf8",
+      env,
+      timeout: 10_000,
+    });
+    assert.equal(res.status, 0, res.stderr);
+    const replies = new Map(
+      res.stdout
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line))
+        .map((reply) => [reply.id, reply]),
+    );
+    const smartReply = replies.get(1);
+    assert.equal(smartReply.ok, true, JSON.stringify(smartReply));
+    assert.ok(smartReply.result.candidates.length > 0);
+    assert.ok(smartReply.result.candidates.some((item) => item.sessionId === "ses_b"));
+    assert.ok(smartReply.result.candidates.every((item) => item.snippet.length <= 120));
+
+    const exactReply = replies.get(2);
+    assert.equal(exactReply.ok, true, JSON.stringify(exactReply));
+    assert.equal(exactReply.result.mode, "fts");
+    assert.ok(exactReply.result.items.length > 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

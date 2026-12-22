@@ -4,13 +4,15 @@ import {
   FILTERS,
   RESULT_ROW_HEIGHT,
   clampIndex,
+  effectiveSearchTerms,
   filterItems,
   filterLabel,
   formatWhen,
   kindLabel,
-  termsOf,
   type OverlayFilter,
   type OverlayLayout,
+  type SearchMode,
+  type SmartModelChrome,
 } from "./model";
 import type { GuiState } from "./types";
 import { compactNodes, emptyNode, errorNode, loadingNode, richNodes } from "./view-shared";
@@ -22,21 +24,35 @@ export interface OverlayActions {
   rowPress(index: number): void;
   submitActive(): void;
   setFilter(next: OverlayFilter): void;
+  setSearchMode(next: SearchMode): void;
+  setSmartModel(value: string): void;
   retrySearch(): void;
 }
+
+const SMART_MODES: readonly { id: SearchMode; label: string }[] = [
+  { id: "exact", label: "精确" },
+  { id: "smart", label: "智能模糊" },
+];
 
 export function renderOverlay(
   state: GuiState,
   editor: Editor,
   geometry: OverlayLayout,
   actions: OverlayActions,
+  modelChrome?: SmartModelChrome,
 ): UiNode | null {
   if (!state.open) return null;
+  const smart = state.searchMode === "smart";
   const list = filterItems(state.items, state.filter);
   const active = clampIndex(state.active, list.length);
-  const terms = termsOf(state.query);
+  const terms = effectiveSearchTerms(state.searchMode, state.smartTerms, state.query);
   const trimmed = state.query.trim();
   const total = state.items.length;
+  const chrome: SmartModelChrome = modelChrome ?? {
+    value: "",
+    options: [{ value: "", label: "跟随当前会话模型（自动）" }],
+    effectiveLabel: "",
+  };
   const countText = !trimmed
     ? ""
     : state.searchState === "loading" && total === 0
@@ -45,21 +61,79 @@ export function renderOverlay(
         ? `${list.length} 条`
         : `${list.length} / ${total} 条`;
 
+  const hasSmartMeta =
+    smart &&
+    state.searchState === "ready" &&
+    (state.smartTerms.length > 0 ||
+      state.smartRewritten.length > 0 ||
+      state.smartReason.length > 0 ||
+      state.smartModelLabel.length > 0);
+
   const body: UiNode[] = [];
+  if (hasSmartMeta) {
+    const metaParts: string[] = [];
+    if (terms.length) metaParts.push(`AI 理解：${terms.join(" · ")}`);
+    const usedModel = state.smartModelLabel || chrome.effectiveLabel;
+    if (usedModel) metaParts.push(`模型：${usedModel}`);
+    body.push(
+      ui.col(
+        { key: "smart-meta", w: "full", px: 12, py: 4, gap: 2 },
+        compactNodes([
+          metaParts.length
+            ? ui.text(metaParts.join("  ·  "), {
+                key: "smart-meta-line",
+                size: 11,
+                color: "text-weak",
+                wrap: true,
+              })
+            : null,
+          state.smartRewritten.length
+            ? ui.text(`改写：${state.smartRewritten.join(" / ")}`, {
+                key: "smart-rewritten",
+                size: 11,
+                color: "text-faint",
+                noWrap: true,
+                truncate: true,
+                w: "full",
+              })
+            : null,
+          state.smartReason
+            ? ui.text(state.smartReason, {
+                key: "smart-reason",
+                size: 11,
+                color: state.smartDegraded ? "status-warning" : "text-faint",
+                wrap: true,
+              })
+            : null,
+        ]),
+      ),
+    );
+  }
   if (!trimmed) {
     body.push(
-      emptyNode("输入关键词，搜索全部会话正文。↑↓ 选择，Enter 回放/打开，Esc 关闭。"),
+      emptyNode(
+        smart
+          ? "用一句话描述你要找的内容（如：上次那个索引重建很慢的问题后来怎么解决的）。AI 理解查询后在本地索引检索。↑↓ 选择，Enter 回放/打开，Esc 关闭。"
+          : "输入关键词，搜索全部会话正文。↑↓ 选择，Enter 回放/打开，Esc 关闭。",
+      ),
     );
   } else if (state.searchState === "error") {
-    body.push(errorNode(`搜索失败：${state.searchError}`, actions.retrySearch));
+    body.push(
+      errorNode(
+        `${smart ? "智能搜索失败" : "搜索失败"}：${state.searchError}`,
+        actions.retrySearch,
+      ),
+    );
   } else if (list.length === 0 && state.searchState === "loading") {
-    body.push(loadingNode("正在搜索…"));
+    body.push(loadingNode(smart ? "AI 正在理解并检索…" : "正在搜索…"));
   } else if (list.length === 0) {
     body.push(
       emptyNode(
         state.filter !== "all"
           ? `「${filterLabel(state.filter)}」下没有命中，试试「全部」。`
-          : "没有命中，换个关键词或更短的词。",
+          : smart
+            ? state.smartReason || "AI 没有找到相关片段，换个说法再试。"
+            : "没有命中，换个关键词或更短的词。",
       ),
     );
   } else {
@@ -150,7 +224,11 @@ export function renderOverlay(
     state.searchState === "loading"
       ? ui.row({ gap: 4, align: "center" }, [
           ui.loader({ size: 12 }),
-          ui.text("搜索中…", { size: 11, color: "text-faint", noWrap: true }),
+          ui.text(smart ? "AI 检索中…" : "搜索中…", {
+            size: 11,
+            color: "text-faint",
+            noWrap: true,
+          }),
         ])
       : null;
 
@@ -182,7 +260,7 @@ export function renderOverlay(
         ui.field({
           key: "search-field",
           editor,
-          placeholder: "搜索全部会话正文…",
+          placeholder: smart ? "用一句话描述你要找的内容…" : "搜索全部会话正文…",
           size: "normal",
           icon: "magnifying-glass",
           clearable: true,
@@ -198,6 +276,16 @@ export function renderOverlay(
       ui.divider({ key: "div-head" }),
       ui.row({ key: "search-filters", gap: 8, align: "center", px: 12, py: 8, w: "full", wrap: true }, [
         ui.segmented({
+          key: "mode-seg",
+          items: SMART_MODES.map((option) => ({ id: option.id, label: option.label })),
+          value: state.searchMode,
+          showLabels: true,
+          onChange: (event) => {
+            const next = SMART_MODES.find((option) => option.id === event.value)?.id;
+            if (next) actions.setSearchMode(next);
+          },
+        }),
+        ui.segmented({
           key: "filter-seg",
           items: FILTERS.map((option) => ({ id: option.id, label: option.label })),
           value: state.filter,
@@ -212,6 +300,35 @@ export function renderOverlay(
           ? ui.text(countText, { key: "result-count", size: 11, color: "text-faint", noWrap: true })
           : null,
       ]),
+      smart
+        ? ui.row(
+            { key: "smart-bar", gap: 8, align: "center", px: 12, pb: 8, w: "full", wrap: true },
+            compactNodes([
+              ui.text("模型", {
+                key: "smart-model-label",
+                size: 11,
+                color: "text-faint",
+                noWrap: true,
+              }),
+              ui.select({
+                key: "smart-model-select",
+                w: 210,
+                value: chrome.value,
+                options: chrome.options,
+                onChange: (event) => actions.setSmartModel(String(event.value ?? "")),
+              }),
+              ui.text(`生效：${chrome.effectiveLabel}`, {
+                key: "smart-model-effective",
+                size: 11,
+                color: "text-faint",
+                noWrap: true,
+                truncate: true,
+                grow: 1,
+                shrink: true,
+              }),
+            ]),
+          )
+        : null,
       ui.divider({ key: "div-filters" }),
       ui.col({ key: "search-body", w: "full", gap: 0 }, body),
       ui.divider({ key: "div-foot" }),

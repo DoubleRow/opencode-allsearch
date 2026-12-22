@@ -1,7 +1,8 @@
 # opencode-fine.search
 
 把 OpenCode 本地会话库变成**可检索的资产**：正文、工具输出、思考过程都能搜；
-不切页面，在当前会话里就能看另一个会话的全文。
+不切页面，在当前会话里就能看另一个会话的全文。默认精确检索；需要时可在浮层显式开启
+「智能模糊」，由宿主当前模型理解自然语言问题后检索有限候选片段。
 
 当前版本 **1.3.0**（2026-12-21）· 变更见 [CHANGELOG](./CHANGELOG.md) · [Releases](https://github.com/DoubleRow/opencode-fine.search/releases)
 
@@ -16,20 +17,27 @@ Current version **1.3.0** (2026-12-21) · [CHANGELOG](./CHANGELOG.md) ·
 
 - **Search**: exact-first — SQLite FTS5 trigram for queries of 3+ characters, plus a short-word
   FTS index for 1–2 character queries (e.g. CJK words); BM25 + segment/session RRF ranking.
-- **Local & read-only**: the source `opencode.db` is opened read-only; the sidecar index lives at
-  `~/.local/share/opencode-oc-search/index.db` (safe to delete and rebuild). Zero network calls,
-  zero LLM calls at index or query time, zero runtime dependencies.
+- **Optional smart fuzzy search**: off by default; an in-overlay toggle sends the natural-language
+  query through a two-stage host-model pipeline (query understanding ≤8 terms → local FTS5 OR
+  recall ≤24 candidates / ≤2 per session / ≤280 chars each → rerank ≤20 results). At most 2 model
+  calls per query, strict JSON validation, short TTL caches, explicit error/degraded/empty states;
+  never sends the full database or uses local vector inference.
+- **Local & read-only by default**: the source `opencode.db` is opened read-only; the sidecar index
+  lives at `~/.local/share/opencode-oc-search/index.db` (safe to delete and rebuild). Indexing,
+  sync and exact search make zero network/LLM calls; runtime dependencies remain zero.
 - **Two front ends**: Desktop GUI (non-modal search overlay + detail panel with read-only replay,
-  Psychoscript contract 1.22, aligned with OpenCode **2.6.6**) and a terminal TUI (`/fs` two-pane
-  route). Both share the same RPC: `search` / `read` / `summary` / `stream` / `status`.
+  Psychoscript contract 1.22, aligned with OpenCode **2.6.6** dev types / verified against **2.6.7**
+  host APIs) and a terminal TUI (`/fs` two-pane route). Both share the same RPC:
+  `search` / `smartSearch` / `read` / `summary` / `stream` / `status`.
 - **CLI**: `./bin/oc-search <query> [--any] [--limit N] [--session ID] [--dir PATH] [--json]`.
 - **Install**: `pnpm install` (dev-only dependencies), then add
   `"/path/to/opencode-fine.search/plugin"` to `"plugins"` in your OpenCode config. On first load,
   OpenCode 2.6.x Desktop asks you to confirm the plugin's `server-rpc` capability; after changing
-  `plugin/gui/*`, re-approve trust and fully restart Desktop.
+  `plugin/gui/*` (including adding the `smart-model` store), re-approve trust and fully restart Desktop.
 - **Links**: [Demo video (Chinese narration)](https://www.bilibili.com/video/BV1pd4t6XErW/) ·
   [MIT License](./LICENSE) · [中文详细说明见下文](#opencode-finesearch)
-- **Limitations**: semantic (vector) search is not implemented; detailed docs, UI, and release
+- **Limitations**: vector/semantic embedding search is not implemented; smart fuzzy search depends
+  on a host-configured model and `ctx.experimental.generate.text`; detailed docs, UI, and release
   notes are primarily in Chinese.
 
 [![更好的opencode搜索演示封面](docs/media/opencode-search-cover.png)](https://www.bilibili.com/video/BV1pd4t6XErW/)
@@ -60,34 +68,38 @@ Current version **1.3.0** (2026-12-21) · [CHANGELOG](./CHANGELOG.md) ·
 | **GUI（Desktop）** | 非模态搜索浮层 + 右侧详情栏（OpenCode 2.6 Psychoscript） | 桌面端日常使用，主界面不中断 |
 | **TUI（终端）** | 占满主内容区的两栏路由页 | 纯终端环境，键盘流操作 |
 
-> 现状：GUI（Psychoscript）与 TUI 均已落地，自动化门禁 135 项测试全绿。
-> 语义检索（向量 lane）**尚未实现**，当前只有精确 / 模糊检索；视频片尾也做了标注。
+> 现状：GUI（Psychoscript）与 TUI 均已落地，自动化门禁全绿。
+> **向量语义检索尚未实现**，不依赖 opencode-mem / 向量插件；本项目提供的是可选的
+> 「大模型智能模糊搜索」（默认关闭，仅显式开启时调用宿主模型），精确/模糊检索保持原样。
 
 ## 特性
 
 - **跨会话全文**：用户提问、助手正文、思考过程、工具输入 / 输出；排除 base64 附件与文件正文。
 - **精确优先**：FTS5 trigram（≥3 字符）+ 1–2 字短词 FTS 索引（隔字符 trigram，元数据缓存、首屏 snippet 懒读正文）。
-- **本地闭环**：旁路索引，只读源库，查询期零模型调用；索引可删可重建。
+- **可选大模型智能模糊**：默认关闭；显式开启后两段式「查询理解 → 本地多词 OR 粗召回 → 模型精筛」，
+  每次最多 2 次模型调用、24 条候选、精筛 prompt ≤8000 字符；模型优先级为固定覆盖 > 当前会话模型 > 宿主默认。
+- **默认本地闭环**：旁路索引，只读源库；索引/同步/精确搜索零模型调用，索引可删可重建。
 - **只读回放**：命中会话整段分页加载，不写回源库。
-- **GUI / TUI 共用一套 RPC**：`search` / `read` / `summary` / `stream` / `status`。
-- **CLI 保留**：脚本与验收可直接调用 `./bin/oc-search`。
+- **GUI / TUI 共用一套 RPC**：`search` / `smartSearch` / `read` / `summary` / `stream` / `status`。
+- **CLI 保留**：脚本与验收可直接调用 `./bin/oc-search`（精确模式，不受智能模糊影响）。
 
 ## 设计原则
 
 | 原则 | 说明 |
 | --- | --- |
 | 精确优先 | FTS5 字面子串命中；BM25 只负责排序 |
-| 零 LLM | 建库、查询、排序全程不调用模型 |
+| 默认零 LLM | 索引、同步、精确搜索全程零模型调用；仅用户显式开启智能模糊时按有界预算调用宿主模型 |
 | 只读源库 | `opencode.db` 以 `readOnly` 打开 |
-| 本地闭环 | 不联网；记忆摘要只读本机 `127.0.0.1:4747` |
+| 默认本地闭环 | 不联网；智能模糊仅发查询与有限候选片段给宿主当前配置的模型，禁止全库上传/本地向量推理 |
 | 可删可重建 | 索引是派生数据，损坏就重建 |
-| 不伪装 | 索引缺失/降级必须显式提示，不返回「看似成功的空结果」 |
+| 不伪装 | 索引缺失/降级/模型失败/空结果必须显式提示，不返回「看似成功的空结果」 |
 
 ---
 
 ## 安装
 
-前置：Node ≥ 22.5（使用内置 `node:sqlite`）、pnpm、OpenCode ≥ 2.2.5（开发与类型依赖已对齐 2.6.6）。
+前置：Node ≥ 22.5（使用内置 `node:sqlite`）、pnpm、OpenCode ≥ 2.2.5（开发/类型依赖对齐 2.6.6；
+宿主 2.6.7 复用同一组插件 API，已在本地类型中核实，镜像最新公开版为 2.6.6）。
 
 ```bash
 pnpm install      # 只有开发依赖；运行时依赖为 0（TUI 源码直载，无需构建）
@@ -137,13 +149,35 @@ pnpm install      # 只有开发依赖；运行时依赖为 0（TUI 源码直载
 | `Enter` / 点击结果 | **两段式**：第一次在右侧展开该会话只读回放（命中处锚定），浮层保持打开；同一条再按一次才在标签页打开命中会话并关闭浮层 |
 | 展开为只读回放 | 预览里点「展开为只读回放 ›」进入回放；「返回预览」退回摘要/原文预览 |
 | `Esc` / 点击浮层外 | 关闭浮层（不影响右侧详情栏）；浮层遮罩让出详情栏宽度，面板可点击/滚动 |
-| 筛选条 | `ui.segmented` 切换「全部 / 回答 / 工具 / 思考 / 提问」；保持输入并回到第一条；当前筛选无命中时清空预览 |
-| 浮层宽度 | 按可用窗口宽度计算，最宽 720px；右侧详情栏展开/收起/拖宽时轮询重算并自动避让 |
-| RPC 超时 | 统一 35 秒（sidecar 单次上限 30 秒，先返回真实超时原因）；失败显示错误可重试，关闭浮层取消在途搜索并丢弃迟到响应 |
+| 筛选条（类型） | `ui.segmented` 切换「全部 / 回答 / 工具 / 思考 / 提问」；保持输入并回到第一条；当前筛选无命中时清空预览 |
+| 搜索模式 | 同一筛选行左侧 `ui.segmented` 切换「精确 / 智能模糊」，默认精确；精确模式保持原 120ms 防抖、`search` RPC 与结果完全不变 |
+| 智能模糊开关 | 开启后占位改为自然语言描述，防抖 350ms 调用 `smartSearch`；展示「AI 理解」关键词、改写、实际模型与降级/空结果原因；模型下拉与设置页共用 `smart-model` Store |
+| 模型选择 | 默认跟随当前会话 composer 模型（每次请求读取，不继承 reasoning 档位）；Settings › Plugins 可固定覆盖并全局持久化；都没有时服务端回退宿主默认模型，不静默换模型 |
+| 降级/失败 | 精筛失败显示「AI 精筛失败，以下为本地候选」；查询理解/模型/索引失败显式报错可重试；空结果说明原因，不伪装成功 |
+| 浮层宽度 | 按可用窗口宽度计算，最宽 720px；右侧详情栏展开/收起/拖宽时轮询重算并自动避让；智能模式为模型栏与元信息行预留高度 |
+| RPC 超时 | 精确/详情统一 35 秒（sidecar 单次上限 30 秒，先返回真实超时原因）；`smartSearch` 55 秒（内部两跳模型调用各 12s/15s 超时，候选检索 20s）；失败显示错误可重试，关闭浮层取消在途搜索并丢弃迟到响应 |
+
+#### 大模型模糊搜索（可选显式开启）
+
+- **不改变默认路径**：默认关闭，关闭时仍走精确 `search`；TUI/CLI 完全不受影响。
+- **两段式、最多 2 次模型调用**：
+  1. 查询理解：只发送用户查询与当前日期，要求严格 JSON（≤8 个检索词、≤3 条改写、可选 `since/until`），超时 12s；
+  2. 本地粗召回：Worker 用现有旁路索引做多词 OR（兼容 1–2 字短词 FTS 与 trigram FTS），可选时间/类型过滤，
+     最多 24 条候选、每会话最多 2 条、每段压缩为 ≤280 字，不新增索引字段、不写源库；
+  3. 精筛：只发送原始查询与受预算约束的候选片段（总 prompt ≤8000 字符），要求返回候选序号与短理由，
+     最多 20 条，超时 15s。
+- **模型选择**：插件设置固定覆盖（`smart-model` 全局 Store，重启保留）> 当前会话 `Composer.Model()` >
+  服务端 `ctx.model.default()`；只继承 provider/model id，不继承 reasoning 档位。GUI 浮层智能模式也有紧凑模型下拉，
+  切换后自动重跑当前查询。模型不可用/未返回时显式报错，不静默换模型。
+- **缓存与失败语义**：查询理解与完整成功结果各有短 TTL LRU 缓存（10 分钟 / 5 分钟，不缓存降级结果）；
+  查询理解失败/超时/非法 JSON → `llm_failed` 显式报错；精筛失败/非法 JSON → `degraded=true` 返回本地候选并明确标注；
+  索引未就绪/损坏 → `not_ready` / `index_error`；合法空结果给出明确原因。
+- **边界**：不把整库或全量正文发给模型，不使用 opencode-mem/向量插件，不做本地向量推理；
+  单次最多 2 次模型调用、候选与 prompt 长度均受硬上限约束。删除 `/path/to/index.db` 可随时重建索引，无需迁移。
 
 ### 详情栏
 
-- 项目 / 时间 / 命中类型、会话标题与 `[类型]` `[tool]` `[查询：…]` 标记
+- 项目 / 时间 / 命中类型、会话标题与 `[类型]` `[tool]` `[查询：…]` 标记；智能模糊命中附带「AI 理由」
 - **当时在做** / **解决** 两段摘要，来源徽标 `LLM` / `记忆` / `自动`（优先级 `LLM > 记忆 > 自动`）
 - 摘要按会话缓存（同会话切命中、切回已加载会话都不重复请求）；加载新会话显示自己的加载态，不挂旧会话摘要
 - 命中原文默认 20 行，可展开全部/收起；命中词高亮；同会话切换命中保留旧原文淡化过渡，换会话不显示旧会话原文
@@ -220,13 +254,20 @@ pnpm install      # 只有开发依赖；运行时依赖为 0（TUI 源码直载
 | --- | --- | --- |
 | L0 精确 | FTS5 trigram（≥3 字符）；1–2 字走短词 FTS 索引（`segment_short_fts`） | 已实现 |
 | L1 排序 | BM25 + 段/会话 RRF(k=60) | 已实现 |
-| L2 语义 | `opencode-mem` 向量检索 | **未实现**（仅摘要读取） |
+| L2 智能模糊（可选） | 宿主模型查询理解 → 本地多词 OR 粗召回（`smartCandidates`）→ 宿主模型精筛 | 已实现（`smartSearch`，默认关闭；最多 2 次模型调用） |
+| L3 向量语义 | `opencode-mem` / 向量插件 | **未实现**（不设为必需依赖） |
 
 ### RPC
 
-`search` / `read` / `summary` / `stream` / `status`，由 server 插件注册、
-Node sidecar（`plugin/worker.mjs`）执行。GUI 与 TUI 复用同一套接口；GUI 通过
+`search` / `smartSearch` / `read` / `summary` / `stream` / `status`，由 server 插件注册、
+Node sidecar（`plugin/worker.mjs`）执行确定性索引操作。GUI 与 TUI 复用同一套精确接口；GUI 通过
 `Server.RpcAsync("opencode-fine.search", method, input)` 调用并解包 `{ output }` 响应。
+
+- 精确 `search`：完全不变，参数 `query / limit / offset / includeReasoning / includeTools / snippetLimit`。
+- 智能 `smartSearch`：在 server 插件内做两段式模型编排（`plugin/smart.ts` + `plugin/index.ts`），
+  输入额外支持可选 `model: { providerID, id, variant? }`；输出 `mode / query / terms / rewritten / candidates /
+  modelUsed / degraded / reason / items`，错误类型 `model_unavailable / llm_failed / not_ready / index_error`。
+  sidecar 新方法 `smartCandidates` 只做确定性 SQLite 候选召回（多词 OR、时间过滤、每会话最多 2 条、片段截断）。
 
 ---
 
@@ -254,7 +295,8 @@ Node sidecar（`plugin/worker.mjs`）执行。GUI 与 TUI 复用同一套接口�
 | `--list` | 列出全部会话 |
 | `--no-color` | 关闭高亮 |
 
-sidecar 子命令：`status` / `sync` / `search` / `read` / `summary` / `stream` / `serve`。
+sidecar 子命令：`status` / `sync` / `search` / `read` / `summary` / `stream` / `serve`
+（`serve` 模式额外处理 server 插件转发的内部方法 `smartCandidates`，无 CLI 入口）。
 
 ```bash
 node plugin/worker.mjs status
@@ -280,7 +322,8 @@ node plugin/worker.mjs search 连接池 --limit 3
 bin/oc-search          CLI 启动器（sh）
 bin/oc-search.mjs      CLI 实现
 lib/                   抽取 / 索引 / 同步 / 检索 / 摘要核心
-plugin/index.ts        server 插件：RPC 注册与事件同步
+plugin/index.ts        server 插件：RPC 注册、事件同步、智能搜索模型编排
+plugin/smart.ts        智能模糊检索纯逻辑（提示词预算、JSON 校验、两段式编排）
 plugin/gui/            Psychoscript Desktop GUI（plugin.toml + init.ts 控制器 + model.ts 纯逻辑 + types.ts + view-*.ts 渲染）
 plugin/tui.tsx         TUI 入口：路由页、键位、斜杠命令
 plugin/tui-page.tsx    TUI 路由页
@@ -299,7 +342,7 @@ docs/                  方案、交接与实现记录
 pnpm lint            # oxlint（0 告警基线）
 pnpm typecheck       # tsc --noEmit（覆盖 plugin 根下的 ts/tsx）
 pnpm typecheck:gui   # Psychoscript GUI 单独类型检查（plugin/gui/tsconfig.json）
-pnpm test            # node --test，135 项
+pnpm test            # node --test，161 项
 ```
 
 运行时依赖为 0；`devDependencies` 只用于类型与 lint。Psychoscript GUI 零构建（`plugin/gui/` 源文件
@@ -309,9 +352,11 @@ pnpm test            # node --test，135 项
 
 ## 已知限制
 
-- Desktop GUI 依赖 OpenCode 2.6.x 的 Psychoscript 实验 API（contract 1.22）；首次加载需在桌面端确认
-  插件来源与 `server-rpc` 能力，升级宿主后需回归。
-- 语义检索（向量 lane）未实现，不要按「已支持语义」使用。
+- Desktop GUI 依赖 OpenCode 2.6.x 的 Psychoscript 实验 API（contract 1.22）；首次加载或改动
+  `plugin/gui/*`（含新增 `smart-model` Store）后需在桌面端重新确认插件来源与 `server-rpc` 能力并完全重启。
+- 智能模糊搜索依赖宿主 `ctx.experimental.generate.text` 与已配置模型：不可用时显式报错或降级；
+  桌面端真机运行时探针（首次加载信任、模型切换实时生效）仍需按 `docs/plan-smart-search.md` 人工验收。
+- 语义检索（向量 lane）未实现，不要按「已支持语义」使用；智能模糊不依赖也不等同于本地向量检索。
 - 原文可能已被 OpenCode 截断，索引无法恢复。
 - `opencode.db` 中 V1 旧表数据量极少（本机 `message` 4 行），未纳入索引。
 - TUI 插件 API 仍为 experimental，升级 OpenCode 后需要回归。
