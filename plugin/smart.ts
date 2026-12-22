@@ -11,9 +11,11 @@ import type { SmartModelRef, SmartModelUsed, SmartSearchOutput } from "./rpc.js"
 export const SMART_PLAN_MAX_TERMS = 8;
 /** 查询理解阶段最多生成的改写查询数。 */
 export const SMART_PLAN_MAX_REWRITES = 3;
-/** 本地粗召回送精筛的候选条数上限（每会话最多两条保证多样性）。 */
+/** 本地粗召回送精筛的候选条数上限（默认每会话两条，候选不足时放宽补位）。 */
 export const SMART_CANDIDATE_LIMIT = 24;
 export const SMART_MAX_PER_SESSION = 2;
+/** 候选不足时同会话最多补齐的条数（仍受 24 条候选总上限约束）。 */
+export const SMART_MAX_PER_SESSION_OVERFLOW = 4;
 /** 单个候选片段送模型时的字符上限。 */
 export const SMART_CANDIDATE_CHARS = 280;
 /** 精筛返回的结果条数上限。 */
@@ -24,8 +26,8 @@ export const SMART_RERANK_PROMPT_BUDGET = 8000;
 export const SMART_LLM_TEXT_MAX_CHARS = 60_000;
 
 /** 单次模型调用的默认超时（毫秒）。 */
-export const SMART_PLAN_TIMEOUT_MS = 12_000;
-export const SMART_RERANK_TIMEOUT_MS = 15_000;
+export const SMART_PLAN_TIMEOUT_MS = 15_000;
+export const SMART_RERANK_TIMEOUT_MS = 25_000;
 
 export interface SmartPlan {
   terms: string[];
@@ -264,7 +266,8 @@ export function buildPlanPrompt(query: string, now: Date = new Date()): string {
     "你是本地历史会话全文检索的查询理解器，不回答用户问题，只把自然语言查询改写成检索计划。",
     "请只输出一个严格 JSON 对象，不要 Markdown、解释或代码块。",
     'JSON 结构：{"terms":["检索词",...],"rewritten":["改写查询",...],"since":"YYYY-MM-DD 或 null","until":"YYYY-MM-DD 或 null"}',
-    `要求：terms 1–${SMART_PLAN_MAX_TERMS} 个，保留人名/项目名/报错/技术名词，补充同义词、中英文等价写法或更短的关键词，不要整句；rewritten 0–${SMART_PLAN_MAX_REWRITES} 条，用于全文检索的同义问法；只有查询含明确时间范围时才填 since/until，否则为 null；日期按本地时区解释。`,
+    `要求：terms 1–${SMART_PLAN_MAX_TERMS} 个，优先给原文可能连续出现的短关键词（1–8 字，或一个专名/数字/英文缩写），保留数字、符号、文件名/命令/型号与英文原写法，不要把数字改写成中文数字；不要用空格把多个概念拼成一个词，不要输出整句；确有必要时再用额外 term 补同义词。`,
+    `rewritten 0–${SMART_PLAN_MAX_REWRITES} 条，只作同义问法展示，不要替代 terms；只有查询含明确时间范围时才填 since/until，否则为 null；日期按本地时区解释。`,
     `当前时间：${iso}（本地日期 ${localDate}）。`,
     `用户查询：${cleanQuery}`,
   ].join("\n");

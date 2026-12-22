@@ -173,6 +173,7 @@ test("server 插件 smartSearch：默认模型回退、两跳调用、sidecar �
     assert.deepEqual(sidecarCall.params.terms, ["索引重建", "慢"]);
     assert.equal(sidecarCall.params.limit, 24);
     assert.equal(sidecarCall.params.maxPerSession, 2);
+    assert.equal(sidecarCall.params.overflowMaxPerSession, 4);
     assert.equal(sidecarCall.params.maxChars, 280);
     assert.equal(sidecarCall.params.includeReasoning, true);
     assert.equal(sidecarCall.params.includeTools, true);

@@ -1688,7 +1688,7 @@ test("GUI：智能模糊开关、模型跟随/固定/默认回退、AI 关键词
   await wait(20);
   const firstSmart = env.rpcCalls.filter((call) => call.method === "smartSearch");
   assert.equal(firstSmart.length, 1);
-  assert.equal(firstSmart[0].options?.timeout, 55);
+  assert.equal(firstSmart[0].options?.timeout, 70);
   assert.equal(firstSmart[0].input.query, "连接池");
   assert.equal(firstSmart[0].input.limit, 20);
   assert.equal(firstSmart[0].input.includeReasoning, true);

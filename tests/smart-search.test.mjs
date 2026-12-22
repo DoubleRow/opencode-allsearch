@@ -3,7 +3,9 @@ import test from "node:test";
 
 import {
   SMART_CANDIDATE_LIMIT,
+  SMART_PLAN_TIMEOUT_MS,
   SMART_RERANK_PROMPT_BUDGET,
+  SMART_RERANK_TIMEOUT_MS,
   SmartSearchError,
   buildPlanPrompt,
   buildRerankPrompt,
@@ -179,8 +181,12 @@ test("查询理解与精筛提示词带日期并严格限制上下文预算", ()
   const planPrompt = buildPlanPrompt("上次那个索引重建很慢的问题后来怎么解决的", now);
   assert.match(planPrompt, /2026-12-22/);
   assert.match(planPrompt, /严格 JSON/);
+  assert.match(planPrompt, /短关键词/);
+  assert.match(planPrompt, /不要把数字改写成中文数字/);
   assert.match(planPrompt, /上次那个索引重建很慢的问题后来怎么解决的/);
   assert.ok(planPrompt.length < 1200);
+  assert.equal(SMART_PLAN_TIMEOUT_MS, 15_000);
+  assert.equal(SMART_RERANK_TIMEOUT_MS, 25_000);
 
   const candidates = Array.from({ length: SMART_CANDIDATE_LIMIT }, (_, index) =>
     candidate(index + 1, { snippet: `第${index + 1}条 ${"很长的候选正文".repeat(120)} 连接池` }),

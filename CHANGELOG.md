@@ -12,12 +12,13 @@
   `ui.segmented`「精确 / 智能模糊」开关；默认仍走原精确 `search`，RPC/排序/结果不变，
   TUI/CLI 不受影响。开启后采用两段式「查询理解 → 本地粗召回 → 模型精筛」：
   - 查询理解：`ctx.experimental.generate.text` 无状态调用，仅发送用户查询与当前日期，
-    要求严格 JSON（`terms` ≤8、`rewritten` ≤3、可选 `since/until`），超时 12s；
+    要求严格 JSON（`terms` ≤8 个原文短关键词并保留数字/英文原写法、`rewritten` ≤3、可选 `since/until`），超时 15s；
   - 本地粗召回：`lib/index-db.mjs` 新增 `smartCandidates`（sidecar 方法 `smartCandidates`），
-    多词 OR、兼容 1–2 字短词 FTS 与 trigram FTS、可选时间/类型过滤、每会话最多 2 条、
+    多词 OR、兼容 1–2 字短词 FTS 与 trigram FTS、可选时间/类型过滤、默认每会话最多 2 条
+    （候选不足时同会话补齐到 4 条）、0 命中词拆分兜底占最多 4 个候选位、
     最多 24 条候选、每段正文压缩为 ≤280 字；不新增 schema/索引字段；
   - 模型精筛：仅发送原始查询与受预算约束的候选片段（总 prompt ≤8000 字符），要求返回
-    候选序号与短理由，最多 20 条，超时 15s；单次查询硬上限 2 次模型调用。
+    候选序号与短理由，最多 20 条，超时 25s；单次查询硬上限 2 次模型调用。
   - 结果映射回现有 `SearchItem`（新增可选 `reason`），高亮改用 AI 理解关键词而非整句查询；
     浮层展示「AI 理解」关键词、改写、实际使用模型与降级/空结果原因，详情栏显示「AI 理由」。
   - 失败语义：查询理解/超时/非法 JSON → `llm_failed` 显式报错；精筛失败/非法 JSON →
@@ -36,14 +37,14 @@
   `tests/smart-gui-model.test.mjs`、`tests/smart-server-plugin.test.mjs`，并扩充
   `tests/gui-runtime.test.mjs` 覆盖精确模式隔离、模型跟随/固定/默认回退、设置与浮层同步、
   AI 关键词高亮、降级/空结果/错误重试、模式切换丢弃在途旧响应、server RPC 胶水与
-  worker `--serve` 分发；测试总数 135 → **161**。
+  worker `--serve` 分发；测试总数 135 → **163**。
 
 ### 变更
 
 - `plugin/gui/init.ts` / `model.ts` / `types.ts` / `view-overlay.ts` / `view-detail.ts`：
   增加搜索模式状态、智能搜索 350ms 防抖、序号丢弃过期响应、AI 元信息/错误/空/降级态、
-  模型栏与智能元信息行高度估算；精确模式保持原 120ms 防抖与 35s RPC 超时，`smartSearch` 55s。
-- `lib/index-db.mjs` 新增 `smartCandidates` 与候选片段截断；`searchSegments` 等精确路径未改动。
+  模型栏与智能元信息行高度估算；精确模式保持原 120ms 防抖与 35s RPC 超时，`smartSearch` 70s。
+- `lib/index-db.mjs` 新增 `smartCandidates`、候选不足时单会话上限放宽（2→4）、零命中检索词拆分兜底与候选片段截断；`searchSegments` 等精确路径未改动。
 - `AGENTS.md` 红线按任务确认修订：默认离线、仅显式智能模糊可发查询与有限候选给宿主模型；
   禁止全库上传/本地向量推理/日志密钥泄露，保留原有只读、不改全局配置、不新增运行时依赖红线。
 

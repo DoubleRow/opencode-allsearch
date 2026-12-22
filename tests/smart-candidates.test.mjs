@@ -186,6 +186,49 @@ test("smartCandidates 每会话最多两条保证多样性", () =>
     assert.equal(limited.candidates.length, 1);
   }));
 
+test("smartCandidates 候选不足时用 overflowMaxPerSession 放宽单会话上限", () =>
+  withIndex((db) => {
+    seed(db);
+    const strict = smartCandidates(db, ["索引重建"], {
+      limit: 24,
+      maxPerSession: 2,
+      includeReasoning: true,
+    });
+    assert.ok(strict.candidates.length <= 2);
+
+    const widened = smartCandidates(db, ["索引重建"], {
+      limit: 24,
+      maxPerSession: 2,
+      overflowMaxPerSession: 4,
+      includeReasoning: true,
+    });
+    const bySession = new Map();
+    for (const item of widened.candidates) {
+      bySession.set(item.sessionId, (bySession.get(item.sessionId) ?? 0) + 1);
+    }
+    assert.ok((bySession.get("ses_a") ?? 0) >= 3);
+    for (const count of bySession.values()) assert.ok(count <= 4);
+  }));
+
+test("smartCandidates 对零命中检索词做拆分兜底召回", () =>
+  withIndex((db) => {
+    addSession(db, "ses_fallback", "撤销记录", 100);
+    addMessage(db, {
+      id: "msg_fallback",
+      sessionId: "ses_fallback",
+      time: 100,
+      segments: [{ kind: "assistant", text: "已撤销全部变更，目录恢复为空。" }],
+    });
+    const result = smartCandidates(db, ["撤销集成"], {
+      limit: 24,
+      includeReasoning: true,
+    });
+    assert.equal(result.matched, 0);
+    assert.ok(result.candidates.length >= 1);
+    assert.ok(result.candidates.some((item) => item.sessionId === "ses_fallback"));
+    assert.match(result.candidates[0].snippet, /撤销/);
+  }));
+
 test("smartCandidates 候选正文受 maxChars 限制，回放仍读完整正文", () =>
   withIndex((db) => {
     addSession(db, "ses_long", "长文本", 100);

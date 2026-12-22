@@ -155,17 +155,18 @@ pnpm install      # 只有开发依赖；运行时依赖为 0（TUI 源码直载
 | 模型选择 | 默认跟随当前会话 composer 模型（每次请求读取，不继承 reasoning 档位）；Settings › Plugins 可固定覆盖并全局持久化；都没有时服务端回退宿主默认模型，不静默换模型 |
 | 降级/失败 | 精筛失败显示「AI 精筛失败，以下为本地候选」；查询理解/模型/索引失败显式报错可重试；空结果说明原因，不伪装成功 |
 | 浮层宽度 | 按可用窗口宽度计算，最宽 720px；右侧详情栏展开/收起/拖宽时轮询重算并自动避让；智能模式为模型栏与元信息行预留高度 |
-| RPC 超时 | 精确/详情统一 35 秒（sidecar 单次上限 30 秒，先返回真实超时原因）；`smartSearch` 55 秒（内部两跳模型调用各 12s/15s 超时，候选检索 20s）；失败显示错误可重试，关闭浮层取消在途搜索并丢弃迟到响应 |
+| RPC 超时 | 精确/详情统一 35 秒（sidecar 单次上限 30 秒，先返回真实超时原因）；`smartSearch` 70 秒（内部两跳模型调用各 15s/25s 超时，候选检索 20s）；失败显示错误可重试，关闭浮层取消在途搜索并丢弃迟到响应 |
 
 #### 大模型模糊搜索（可选显式开启）
 
 - **不改变默认路径**：默认关闭，关闭时仍走精确 `search`；TUI/CLI 完全不受影响。
 - **两段式、最多 2 次模型调用**：
-  1. 查询理解：只发送用户查询与当前日期，要求严格 JSON（≤8 个检索词、≤3 条改写、可选 `since/until`），超时 12s；
+  1. 查询理解：只发送用户查询与当前日期，要求严格 JSON（≤8 个原文短关键词、≤3 条改写、可选 `since/until`），保留数字/英文原写法，超时 15s；
   2. 本地粗召回：Worker 用现有旁路索引做多词 OR（兼容 1–2 字短词 FTS 与 trigram FTS），可选时间/类型过滤，
-     最多 24 条候选、每会话最多 2 条、每段压缩为 ≤280 字，不新增索引字段、不写源库；
+     默认每会话最多 2 条（候选不足时放宽到 4 条），0 命中词按空白/标点与本地中文分词拆分补位，最多 24 条候选、
+     每段压缩为 ≤280 字，不新增索引字段、不写源库；
   3. 精筛：只发送原始查询与受预算约束的候选片段（总 prompt ≤8000 字符），要求返回候选序号与短理由，
-     最多 20 条，超时 15s。
+     最多 20 条，超时 25s。
 - **模型选择**：插件设置固定覆盖（`smart-model` 全局 Store，重启保留）> 当前会话 `Composer.Model()` >
   服务端 `ctx.model.default()`；只继承 provider/model id，不继承 reasoning 档位。GUI 浮层智能模式也有紧凑模型下拉，
   切换后自动重跑当前查询。模型不可用/未返回时显式报错，不静默换模型。
@@ -267,7 +268,7 @@ Node sidecar（`plugin/worker.mjs`）执行确定性索引操作。GUI 与 TUI �
 - 智能 `smartSearch`：在 server 插件内做两段式模型编排（`plugin/smart.ts` + `plugin/index.ts`），
   输入额外支持可选 `model: { providerID, id, variant? }`；输出 `mode / query / terms / rewritten / candidates /
   modelUsed / degraded / reason / items`，错误类型 `model_unavailable / llm_failed / not_ready / index_error`。
-  sidecar 新方法 `smartCandidates` 只做确定性 SQLite 候选召回（多词 OR、时间过滤、每会话最多 2 条、片段截断）。
+  sidecar 新方法 `smartCandidates` 只做确定性 SQLite 候选召回（多词 OR、时间过滤、默认每会话最多 2 条/不足时补齐到 4 条、0 命中词拆分兜底、片段截断）。
 
 ---
 
@@ -342,7 +343,7 @@ docs/                  方案、交接与实现记录
 pnpm lint            # oxlint（0 告警基线）
 pnpm typecheck       # tsc --noEmit（覆盖 plugin 根下的 ts/tsx）
 pnpm typecheck:gui   # Psychoscript GUI 单独类型检查（plugin/gui/tsconfig.json）
-pnpm test            # node --test，161 项
+pnpm test            # node --test，163 项
 ```
 
 运行时依赖为 0；`devDependencies` 只用于类型与 lint。Psychoscript GUI 零构建（`plugin/gui/` 源文件

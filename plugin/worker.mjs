@@ -1039,6 +1039,7 @@ async function doSmartCandidates(params = {}) {
   const options = {
     limit: Number(params.limit) || undefined,
     maxPerSession: Number(params.maxPerSession) || undefined,
+    overflowMaxPerSession: Number(params.overflowMaxPerSession) || undefined,
     maxChars: Number(params.maxChars) || undefined,
     since: Number(params.since) || undefined,
     until: Number(params.until) || undefined,
