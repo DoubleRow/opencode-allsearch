@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](#license)
 ![Version](https://img.shields.io/badge/version-1.4.0-blue)
 ![OpenCode](https://img.shields.io/badge/OpenCode-2.6.7-2f6fed)
-![Tests](https://img.shields.io/badge/tests-163%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-167%20passing-brightgreen)
 ![Runtime deps](https://img.shields.io/badge/runtime%20deps-0-lightgrey)
 
 > **Human-first all-session search for OpenCode.** Search every past conversation — prompts,
@@ -16,7 +16,7 @@
 [![OpenCode AllSearch demo cover](docs/media/opencode-search-cover.png)](https://www.bilibili.com/video/BV1pd4t6XErW/)
 
 ▶ **[Watch the 42-second demo (Bilibili, Chinese narration)](https://www.bilibili.com/video/BV1pd4t6XErW/)** ·
-[Download demo clip](docs/media/opencode-search-demo.mp4) (3.8 MB)
+[Download demo clip](https://github.com/DoubleRow/opencode-allsearch/blob/main/docs/media/opencode-search-demo.mp4) (3.8 MB)
 
 > Demo data comes from a 2026-11-05 local snapshot (48 sessions / 7,573 messages / 14,703 segments).
 
@@ -350,7 +350,7 @@ docs/                     design notes, handoffs, implementation records
 pnpm lint            # oxlint (0 warnings baseline)
 pnpm typecheck       # tsc --noEmit (plugin root ts/tsx)
 pnpm typecheck:gui   # Psychoscript GUI typecheck (plugin/gui/tsconfig.json)
-pnpm test            # node --test, 163 tests
+pnpm test            # node --test, 167 tests
 npm pack --dry-run   # inspect the publishable npm package
 ```
 

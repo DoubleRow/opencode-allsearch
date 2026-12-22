@@ -396,16 +396,16 @@ export default plugin.defineWindow((ctx) => {
     let selected = false;
     const attempt = () => {
       if (!state.open || seq !== focusSeq) return;
-      if (!editor.Focused() || (step === 0 && selectAll && !selected)) {
-        if (!editor.Focused()) editor.Focus();
-        if (selectAll && !selected && editor.Focused() && editor.Text().length > 0) {
+      if (!editor.Focused()) editor.Focus();
+      if (editor.Focused()) {
+        if (selectAll && !selected && editor.Text().length > 0) {
           editor.SelectAll();
           selected = true;
         } else if (!selectAll) {
           selected = true;
         }
+        if (!selectAll || selected || editor.Text().length === 0) return;
       }
-      if (editor.Focused() && (!selectAll || selected || editor.Text().length === 0)) return;
       step += 1;
       if (step < delays.length) {
         focusTimer = later(attempt, delays[step]);
@@ -445,7 +445,7 @@ export default plugin.defineWindow((ctx) => {
       sel.query === query &&
       current &&
       current.segmentId === item.segmentId &&
-      state.detailMode === "preview"
+      (state.detailMode === "preview" || state.detailMode === "stream")
     ) {
       return;
     }
@@ -1533,7 +1533,7 @@ export default plugin.defineWindow((ctx) => {
     id: "search",
     title: "全文检索：搜索全部会话",
     description: "打开非模态搜索浮层，主界面保持可见",
-    keywords: "search find 全文 检索 索引 fine overlay",
+    keywords: "search find 全文 检索 索引 allsearch overlay",
     group: "搜索",
     section: "general",
     bind: "mod+shift+g",
@@ -1545,7 +1545,7 @@ export default plugin.defineWindow((ctx) => {
     id: "status",
     title: "全文检索：状态与自检",
     description: "检查 sidecar 索引与全文检索状态",
-    keywords: "search index 全文 检索 索引 状态 fine",
+    keywords: "search index 全文 检索 索引 状态 allsearch",
     group: "搜索",
     section: "general",
     run: async () => {

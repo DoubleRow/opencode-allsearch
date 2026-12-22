@@ -370,3 +370,9 @@ test("pageLayout 高度增加时列表/预览/回放同步变多", () => {
   assert.ok(large.previewLines > small.previewLines);
   assert.ok(large.replayRows > small.replayRows);
 });
+
+test("预览超长单行按渲染行数截断，避免生成海量隐藏行", () => {
+  const view = previewView("x".repeat(5000), 20, PREVIEW_LINES);
+  assert.ok(view.lines.length <= Math.max(PREVIEW_LINES * 2, 40) + 1);
+  assert.ok(view.lines.some((line) => line.includes("预览过长已截断")));
+});

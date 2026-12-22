@@ -280,7 +280,7 @@ export const PREVIEW_FILTER_WRAP_H = 74;
 /** 智能模糊模式额外模型选择栏高度。 */
 export const PREVIEW_SMART_BAR_H = 34;
 /** 智能模糊结果元信息行（AI 理解关键词/模型/降级原因）高度估算。 */
-export const PREVIEW_SMART_META_H = 44;
+export const PREVIEW_SMART_META_H = 64;
 export const PREVIEW_FOOTER_H = 30;
 export const PREVIEW_DIVIDERS_H = 3;
 
@@ -552,7 +552,7 @@ export function overlayLayout(input: OverlayLayoutInput): OverlayLayout {
     180,
     Math.min(760, Math.round(viewportHeight * 0.74), viewportHeight - cardTop - 24),
   );
-  const listMaxHeight = Math.max(80, maxCardHeight - chrome.height);
+  const listMaxHeight = Math.max(24, maxCardHeight - chrome.height);
   return {
     viewportWidth,
     viewportHeight,
@@ -568,9 +568,19 @@ export function overlayLayout(input: OverlayLayoutInput): OverlayLayout {
 }
 
 /** 将文本按换行拆行，并把超长行切成不超过 maxChars 的段，保证单节点大小有界。 */
+const wrapCache = new Map<string, string[]>();
+const WRAP_CACHE_LIMIT = 12;
+
 export function wrapLongLines(text: string, maxChars = STREAM_CHUNK_CHARS): string[] {
   const source = String(text ?? "");
   const size = Math.max(1, Math.trunc(Number(maxChars) || STREAM_CHUNK_CHARS));
+  const cacheKey = `${size}\u0000${source}`;
+  const cached = wrapCache.get(cacheKey);
+  if (cached) {
+    wrapCache.delete(cacheKey);
+    wrapCache.set(cacheKey, cached);
+    return cached;
+  }
   const lines: string[] = [];
   for (const raw of source.split("\n")) {
     if (!raw) {
@@ -585,7 +595,14 @@ export function wrapLongLines(text: string, maxChars = STREAM_CHUNK_CHARS): stri
       lines.push(raw.slice(index, index + size));
     }
   }
-  return lines.length ? lines : [""];
+  const result = lines.length ? lines : [""];
+  wrapCache.set(cacheKey, result);
+  while (wrapCache.size > WRAP_CACHE_LIMIT) {
+    const oldest = wrapCache.keys().next().value;
+    if (oldest === undefined) break;
+    wrapCache.delete(oldest);
+  }
+  return result;
 }
 
 export interface TextPage {

@@ -55,7 +55,8 @@
     "README.md",
     "README.zh-CN.md",
     "CHANGELOG.md",
-    "LICENSE"
+    "LICENSE",
+    "docs/media/opencode-search-cover.png"
   ],
   "exports": {
     ".": "./plugin/index.ts",

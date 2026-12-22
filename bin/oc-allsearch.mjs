@@ -12,6 +12,8 @@ import { DatabaseSync } from "node:sqlite";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+import { extractSegments, extractSegmentsFromParts } from "../lib/extract.mjs";
+
 const DB_PATH =
   process.env.OPENCODE_DB || join(homedir(), ".local/share/opencode", "opencode.db");
 
@@ -134,53 +136,37 @@ if (!terms.length) {
   process.exit(2);
 }
 
-// ---------- 文本抽取 ----------
+// ---------- 文本抽取（与索引核心同一口径） ----------
 
-function walkStrings(node, push, depth = 0) {
-  if (depth > 8 || node == null) return;
-  if (typeof node === "string") {
-    push("", node);
-    return;
-  }
-  if (Array.isArray(node)) {
-    for (const v of node) walkStrings(v, push, depth + 1);
-    return;
-  }
-  if (typeof node === "object") {
-    for (const v of Object.values(node)) walkStrings(v, push, depth + 1);
-  }
-}
+const hasPartTable = Boolean(
+  db
+    .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_part'")
+    .get(),
+);
+const partStmt = hasPartTable
+  ? db.prepare(
+      "SELECT type, data FROM session_part WHERE message_id = ? ORDER BY ordinal",
+    )
+  : null;
 
-/** 把一条消息拆成若干可搜索片段 {kind, text} */
-function extractParts(raw, type) {
-  const parts = [];
-  let j = null;
-  try {
-    j = JSON.parse(raw);
-  } catch {
-    return [{ kind: type, text: raw }];
-  }
-
-  if (j?.metadata?.displayText) {
-    parts.push({ kind: "user", text: j.metadata.displayText });
-  }
-  if (Array.isArray(j?.content)) {
-    for (const c of j.content) {
-      if (c?.type === "text" && typeof c.text === "string") {
-        parts.push({ kind: "text", text: c.text });
-      } else if (c?.type === "reasoning" && typeof c.text === "string") {
-        parts.push({ kind: "reasoning", text: c.text });
-      }
+/** 把一条消息拆成若干可搜索片段 {kind, text}，优先 session_part 行式存储。 */
+function extractParts(row) {
+  if (partStmt) {
+    const rows = partStmt.all(String(row.mid));
+    if (rows.length) {
+      const parts = rows.map((part) => {
+        let data = null;
+        try {
+          data = JSON.parse(String(part.data ?? ""));
+        } catch {
+          data = null;
+        }
+        return { type: String(part.type ?? ""), data };
+      });
+      return extractSegmentsFromParts({ messageType: row.type, parts });
     }
   }
-
-  // 工具调用等其它结构：兜底递归，标记为 tool
-  if (!parts.length || type === "tool") {
-    walkStrings(j, (_, s) => {
-      if (s.trim().length > 0) parts.push({ kind: "tool", text: s });
-    });
-  }
-  return parts;
+  return extractSegments({ type: row.type, data: row.d });
 }
 
 const KIND_LABEL = {
@@ -189,6 +175,9 @@ const KIND_LABEL = {
   reasoning: "思考",
   tool: "工具",
   assistant: "回复",
+  system: "系统",
+  synthetic: "合成",
+  compaction: "摘要",
 };
 
 // ---------- 检索 ----------
@@ -220,7 +209,7 @@ if (sinceMs) {
 }
 
 const sql = `
-  SELECT m.session_id sid, m.type, m.time_created ts, m.data d,
+  SELECT m.id mid, m.session_id sid, m.type, m.time_created ts, m.data d,
          s.title, s.directory
   FROM session_message m
   LEFT JOIN session_v2 s ON s.id = m.session_id
@@ -232,7 +221,7 @@ const hits = [];
 
 // 流式逐行读取：命中数量达到 limit 立即停止，不再扫完整个库。
 for (const r of db.prepare(sql).iterate(...params)) {
-  for (const p of extractParts(r.d, r.type)) {
+  for (const p of extractParts(r)) {
     if (p.kind === "reasoning" && !opts.includeReasoning) continue;
     if (p.kind === "tool" && opts.noTools) continue;
 
@@ -278,7 +267,7 @@ function highlight(s, terms, on) {
 
 if (opts.json) {
   process.stdout.write(JSON.stringify(hits, null, 2) + "\n");
-  process.exit(0);
+  process.exit(hits.length ? 0 : 1);
 }
 
 if (!hits.length) {

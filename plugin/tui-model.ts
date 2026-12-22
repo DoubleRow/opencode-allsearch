@@ -428,10 +428,25 @@ export function previewView(
   limit: number = PREVIEW_LINES,
 ): { lines: string[]; hidden: number } {
   const collapsed = collapseLines(text, false, limit);
+  const maxWrapped = Math.max(limit * 2, 40);
   const lines: string[] = [];
-  for (const line of collapsed.visible) lines.push(...wrapLine(line, width));
+  let truncated = false;
+  for (const line of collapsed.visible) {
+    for (const wrapped of wrapLine(line, width)) {
+      if (lines.length >= maxWrapped) {
+        truncated = true;
+        break;
+      }
+      lines.push(wrapped);
+    }
+    if (truncated) break;
+  }
   const hidden = collapsed.hidden;
-  if (hidden > 0) lines.push(`… 另有 ${hidden} 源行（Tab 切到只读回放）`);
+  if (truncated) {
+    lines.push("… 预览过长已截断（Tab 切到只读回放）");
+  } else if (hidden > 0) {
+    lines.push(`… 另有 ${hidden} 源行（Tab 切到只读回放）`);
+  }
   return { lines, hidden };
 }
 

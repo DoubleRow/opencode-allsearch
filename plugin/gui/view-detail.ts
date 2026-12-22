@@ -2,10 +2,12 @@ import ui from "@opencode/ui";
 
 import {
   PREVIEW_LINES,
+  STREAM_LINE_PAGE,
   clampIndex,
   collapseLines,
   formatWhen,
   kindLabel,
+  paginateText,
   projectName,
   selectionHit,
   sourceLabel,
@@ -124,7 +126,11 @@ function renderHitText(
     const ready = state.readState === "ready" && state.readSegmentId === hit.segmentId;
     const loading = state.readState === "loading";
     if (ready) {
-      const lines = collapseLines(state.readText, state.expanded, PREVIEW_LINES);
+      const collapsed = collapseLines(state.readText, false, PREVIEW_LINES);
+      const page = state.expanded
+        ? paginateText(state.readText, 0, STREAM_LINE_PAGE)
+        : null;
+      const visibleLines = page ? page.lines : collapsed.visible;
       children.push(
         ui.col(
           {
@@ -136,21 +142,28 @@ function renderHitText(
             border: "border-weak",
             radius: 8,
           },
-          codeTextLines(lines.visible, terms, "hit-line"),
+          codeTextLines(visibleLines, terms, "hit-line"),
         ),
       );
-      if (lines.canExpand) {
+      if (collapsed.canExpand) {
         children.push(
           ui.row({ key: "hit-more", gap: 8, align: "center", wrap: true, w: "full" }, [
-            ui.text(state.expanded ? "" : `… 还有 ${lines.hidden} 行`, {
-              size: 11,
-              color: "text-faint",
-              noWrap: true,
-              grow: 1,
-            }),
+            ui.text(
+              state.expanded
+                ? page?.hasMore
+                  ? `已展开前 ${page.nextOffset} / 共 ${page.total} 段，完整内容请进只读回放`
+                  : `共 ${page?.total ?? collapsed.total} 段`
+                : `… 还有 ${collapsed.hidden} 行`,
+              {
+                size: 11,
+                color: "text-faint",
+                noWrap: true,
+                grow: 1,
+              },
+            ),
             ui.button({
               key: "toggle-expanded",
-              text: state.expanded ? "收起" : `展开全部（共 ${lines.total} 行）`,
+              text: state.expanded ? "收起" : `展开全部（共 ${collapsed.total} 行）`,
               variant: "ghost",
               size: "small",
               onPress: actions.toggleExpanded,
@@ -278,11 +291,12 @@ export function renderDetail(
     direction: "col",
     gap: 0,
     focusable: true,
-    keys: ["Escape", "ArrowUp", "ArrowDown"],
+    // 回放模式不拦截上下键：把方向键留给滚动容器，避免一按就退出回放并跳命中。
+    keys: inStream ? ["Escape"] : ["Escape", "ArrowUp", "ArrowDown"],
     onKey: (event) => {
       if (event.keyName === "Escape") actions.escapeRoot(props.sessionId);
-      else if (event.keyName === "ArrowDown") actions.navigateHit(1);
-      else if (event.keyName === "ArrowUp") actions.navigateHit(-1);
+      else if (!inStream && event.keyName === "ArrowDown") actions.navigateHit(1);
+      else if (!inStream && event.keyName === "ArrowUp") actions.navigateHit(-1);
     },
   };
 

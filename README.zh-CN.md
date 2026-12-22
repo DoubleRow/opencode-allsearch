@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](#许可)
 ![Version](https://img.shields.io/badge/version-1.4.0-blue)
 ![OpenCode](https://img.shields.io/badge/OpenCode-2.6.7-2f6fed)
-![Tests](https://img.shields.io/badge/tests-163%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-167%20passing-brightgreen)
 ![Runtime deps](https://img.shields.io/badge/runtime%20deps-0-lightgrey)
 
 > **以人为本的 OpenCode 全会话搜索。** 搜遍过去每一段对话——用户提问、助手回复、思考过程与工具
@@ -15,7 +15,7 @@
 [![OpenCode AllSearch 演示封面](docs/media/opencode-search-cover.png)](https://www.bilibili.com/video/BV1pd4t6XErW/)
 
 ▶ **[观看 42 秒演示（B 站）](https://www.bilibili.com/video/BV1pd4t6XErW/)** ·
-[下载演示片](docs/media/opencode-search-demo.mp4)（3.8 MB）
+[下载演示片](https://github.com/DoubleRow/opencode-allsearch/blob/main/docs/media/opencode-search-demo.mp4)（3.8 MB）
 
 > 演示数据取 2026-11-05 本机快照（48 会话 / 7,573 消息 / 14,703 片段），命中文案为示例。
 
@@ -320,7 +320,7 @@ docs/                  方案、交接与实现记录
 pnpm lint            # oxlint（0 告警基线）
 pnpm typecheck       # tsc --noEmit（覆盖 plugin 根下的 ts/tsx）
 pnpm typecheck:gui   # Psychoscript GUI 单独类型检查（plugin/gui/tsconfig.json）
-pnpm test            # node --test，163 项
+pnpm test            # node --test，167 项
 npm pack --dry-run   # 检查将发布的 npm 包内容
 ```
 

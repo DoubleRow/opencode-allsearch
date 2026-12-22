@@ -39,7 +39,7 @@
   `tests/smart-gui-model.test.mjs`、`tests/smart-server-plugin.test.mjs`，并扩充
   `tests/gui-runtime.test.mjs` 覆盖精确模式隔离、模型跟随/固定/默认回退、设置与浮层同步、
   AI 关键词高亮、降级/空结果/错误重试、模式切换丢弃在途旧响应、server RPC 胶水与
-  worker `--serve` 分发；测试总数 135 → **163**。
+  worker `--serve` 分发；测试总数 135 → **163**（全量审计后新增 4 项回归，共 **167**）。
 
 ### 变更
 
@@ -49,6 +49,19 @@
 - `lib/index-db.mjs` 新增 `smartCandidates`、候选不足时单会话上限放宽（2→4）、零命中检索词拆分兜底与候选片段截断；`searchSegments` 等精确路径未改动。
 - `AGENTS.md` 红线按任务确认修订：默认离线、仅显式智能模糊可发查询与有限候选给宿主模型；
   禁止全库上传/本地向量推理/日志密钥泄露，保留原有只读、不改全局配置、不新增运行时依赖红线。
+
+### 修复（全量代码审计）
+
+- **增量同步水位崩溃一致性**：先写消息/片段，最后再提交会话水位与源库指纹；中途 SIGTERM/异常不再导致会话被误判为已同步而永久漏消息。
+- **同步并发与索引换代**：同步/重建加跨进程锁并避免主 worker 与隔离子进程同时写 `.new`；重建临时文件带进程/时间后缀；`getIndex` 记录 inode 身份，换代后旧句柄会在节流检查前被关闭重开；隔离同步成功/失败都会刷新元数据缓存；关停时终止并等待隔离子进程。
+- **重建分页与校验**：按 `(COALESCE(seq,0), id)` 复合游标分页，修复 `seq=0` 死循环与重复 seq 漏行；校验只统计挂在 `session_v2` 下的消息，孤儿行不再导致重建永久失败。
+- **sidecar 健壮性**：旧子进程的 `close/error` 不再清空新子进程的 pending；旧 stdout/stderr 不再污染新缓冲区；超时按实际超时值报错并先 SIGTERM 宽限再 SIGKILL。
+- **智能模糊硬上限与分页**：`buildRerankPrompt` 内部硬夹 prompt ≤8000 字符、候选 ≤24 条，首条也参与预算检查；`offset ≥ 20` 显式说明结果末尾；日期校验拒绝非法日期；事件同步成功后清空智能模糊计划/结果缓存。
+- **CLI 与抽取**：`bin/oc-allsearch` 复用索引核心抽取口径（优先 `session_part` 行、支持顶层 `text`、排除规则一致），修复用户消息被误标工具导致 `--no-tools` 隐藏；`--json` 无命中返回退出码 1；`extract.mjs` 仅把真正的 `base64` data URI 整串丢弃，普通 `data:` 开头正文保留；part 路径仅对 assistant 且非纯控制 part 计 gap。
+- **短词智能粗召回**：`smartCandidates` 把时间/类型过滤下推到 SQL `LIMIT` 之前，短词按时间倒序取候选，修复常见短词/时间段查询被截断漏召回；`querySmartTermIds` LIKE 兜底同步收紧。
+- **旧索引状态**：`indexStatus` 在缺 `gap` 列的旧索引（v1–v4）上不再报 `no such column: gap`。
+- **GUI/TUI 交互与长文本**：TUI 新搜索立即清空旧结果/旧选中/旧预览并作废在途与防抖请求；清空查询不再被旧响应回写；预览切换命中不再串摘要/原文；回放分页/展开错误显式显示；初始回放失败可 `Ctrl+J` 重试；打开会话失败不再伪装成搜索错误；TUI 搜索传 `snippetLimit=10`；GUI 回放不再拦截 ↑/↓ 方向键；预览展开与回放文本分页/超长行截断并缓存折行结果；焦点重试会正确 `SelectAll`；重新打开浮层不再销毁正在查看的回放；窄卡片智能模型下拉自适应宽度；palette-search 尊重调用方较小 `limit`。
+- **审计回归测试**：新增普通 `data:` 正文、`buildRerankPrompt` 硬上限、`smartCandidates` 时间段/超过 500 候选、TUI 超长单行预览截断 4 项，测试总数 163 → **167**。
 
 ### 文档
 

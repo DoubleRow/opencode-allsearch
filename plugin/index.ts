@@ -132,6 +132,10 @@ class TtlLruCache<T> implements SmartCache<T> {
       this.#entries.delete(oldest);
     }
   }
+
+  clear(): void {
+    this.#entries.clear();
+  }
 }
 
 interface SmartServerContext {
@@ -298,20 +302,37 @@ export default Plugin.define({
     }
     let syncTimer: ReturnType<typeof setTimeout> | undefined;
     let syncInFlight = false;
+    let syncPending = false;
     const requestSync = () => {
       if (syncTimer) clearTimeout(syncTimer);
       syncTimer = setTimeout(() => {
         syncTimer = undefined;
-        if (syncInFlight) return;
+        if (syncInFlight) {
+          // 同步在途期间到达的事件不能丢：记下待补一轮，结束后重新去抖排队。
+          syncPending = true;
+          return;
+        }
         syncInFlight = true;
         void sidecar
           .call<unknown>("sync", {}, syncAbort.signal, { timeoutMs: SYNC_CALL_TIMEOUT_MS })
+          .then((result) => {
+            // 索引可能已变化：清掉智能模糊结果/计划缓存，避免命中旧结果或旧的空结果。
+            const record = result && typeof result === "object" ? (result as { skipped?: unknown }) : {};
+            if (record.skipped !== true) {
+              resultCache.clear();
+              planCache.clear();
+            }
+          })
           .catch((error: unknown) => {
             // 同步失败不影响检索：保留旧索引，下次事件或搜索时会再试。
             console.error(`[opencode-allsearch] 事件同步失败: ${messageOf(error)}`);
           })
           .finally(() => {
             syncInFlight = false;
+            if (syncPending && !syncAbort.signal.aborted) {
+              syncPending = false;
+              requestSync();
+            }
           });
       }, SYNC_DEBOUNCE_MS);
       syncTimer.unref?.();
@@ -513,6 +534,7 @@ export default Plugin.define({
       },
     }).catch((error: unknown) => {
       syncAbort.abort();
+      syncPending = false;
       if (syncTimer) clearTimeout(syncTimer);
       releaseSidecar(shared);
       throw error;
@@ -520,6 +542,7 @@ export default Plugin.define({
 
     return async () => {
       syncAbort.abort();
+      syncPending = false;
       if (syncTimer) clearTimeout(syncTimer);
       try {
         await registration.dispose();

@@ -183,6 +183,10 @@ function parseDateValue(value: unknown, endOfDay: boolean): number | undefined {
     const month = Number(day[2]);
     const date = Number(day[3]);
     if (month < 1 || month > 12 || date < 1 || date > 31) return undefined;
+    const probe = new Date(year, month - 1, date);
+    if (probe.getFullYear() !== year || probe.getMonth() !== month - 1 || probe.getDate() !== date) {
+      return undefined;
+    }
     const ms = endOfDay
       ? new Date(year, month - 1, date, 23, 59, 59, 999).getTime()
       : new Date(year, month - 1, date, 0, 0, 0, 0).getTime();
@@ -283,7 +287,11 @@ export function buildRerankPrompt(
     1,
     Math.min(Number(options.maxResults) || SMART_MAX_RESULTS, SMART_MAX_RESULTS),
   );
-  const budget = Math.max(1200, Math.min(Number(options.budgetChars) || SMART_RERANK_PROMPT_BUDGET, 20_000));
+  // 隐私红线：无论调用方传入什么，都不能突破精筛 prompt 8000 字符硬上限。
+  const budget = Math.max(
+    1200,
+    Math.min(Number(options.budgetChars) || SMART_RERANK_PROMPT_BUDGET, SMART_RERANK_PROMPT_BUDGET),
+  );
   const header = [
     "你是历史会话检索结果精筛器，只判断候选片段与用户查询的相关性，不回答用户问题。",
     "只输出一个严格 JSON 对象，不要 Markdown、解释或代码块。",
@@ -297,9 +305,11 @@ export function buildRerankPrompt(
   const included: SmartCandidate[] = [];
   const lines: string[] = [];
   let used = 0;
-  for (let index = 0; index < candidates.length; index += 1) {
-    const candidate = candidates[index];
-    const count = Math.max(1, candidates.length);
+  // 候选条数硬上限：即使调用方传入更长数组，也绝不超过 24 条。
+  const bounded = candidates.slice(0, SMART_CANDIDATE_LIMIT);
+  for (let index = 0; index < bounded.length; index += 1) {
+    const candidate = bounded[index];
+    const count = Math.max(1, bounded.length);
     const remaining = Math.max(0, available - used);
     const prefix = `${index + 1}. [${candidate.kind}] ${new Date(candidate.ts || 0).toISOString()} ${collapse(candidate.title || "(无标题)", 60)} (会话 ${String(candidate.sessionId).slice(0, 12)}, 片段 ${candidate.segmentId}) `;
     const perItem = Math.max(80, Math.min(SMART_CANDIDATE_CHARS, Math.floor(remaining / Math.max(1, count - index))));
@@ -307,7 +317,7 @@ export function buildRerankPrompt(
     if (bodyLimit < 20) break;
     const snippet = collapse(candidate.snippet, bodyLimit);
     const line = `${prefix}${snippet}`;
-    if (used + line.length + 1 > available && included.length > 0) break;
+    if (used + line.length + 1 > available) break;
     lines.push(line);
     used += line.length + 1;
     included.push({ ...candidate, snippet });
@@ -506,6 +516,12 @@ export async function executeSmartSearch(
     deps.resultCache.set(resultKey, emptyResult);
     return emptyResult;
   }
+  if (params.offset >= SMART_MAX_RESULTS) {
+    return {
+      ...base,
+      reason: `已到结果末尾（AI 精筛最多保留 ${SMART_MAX_RESULTS} 条，可用更精确的查询缩小范围）`,
+    };
+  }
 
   const desired = Math.max(
     1,
@@ -528,10 +544,13 @@ export async function executeSmartSearch(
       .map((pick, index) =>
         toSmartItem(included[pick.index - 1], pick.reason, index + 1),
       );
+    let reason = "";
+    if (picks.length === 0) reason = "AI 判断候选片段均不相关";
+    else if (items.length === 0) reason = "已到结果末尾";
     const output: SmartSearchOutput = {
       ...base,
       items,
-      reason: picks.length === 0 ? "AI 判断候选片段均不相关" : "",
+      reason,
     };
     deps.resultCache.set(resultKey, output);
     return output;

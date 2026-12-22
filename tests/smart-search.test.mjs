@@ -422,3 +422,23 @@ test("失败路径：模型缺失/查询理解失败/取消显式报错，精筛
   assert.equal(emptyPick.items.length, 0);
   assert.match(emptyPick.reason, /AI 判断候选片段均不相关/);
 });
+
+test("buildRerankPrompt 内部封死 prompt 8000 字符与 24 条候选上限", async () => {
+  const { buildRerankPrompt, SMART_RERANK_PROMPT_BUDGET } = await import("../plugin/smart.ts");
+  const candidates = Array.from({ length: 30 }, (_, index) => ({
+    segmentId: index + 1,
+    sessionId: `ses_${index}`,
+    messageId: `msg_${index}`,
+    kind: "assistant",
+    ts: 1000 + index,
+    title: "标题".repeat(20),
+    directory: "/tmp",
+    snippet: "候选正文".repeat(200),
+    matchStart: 0,
+    matchEnd: 4,
+    score: 1,
+  }));
+  const result = buildRerankPrompt("查询", candidates, { budgetChars: 20_000 });
+  assert.ok(result.prompt.length <= SMART_RERANK_PROMPT_BUDGET);
+  assert.ok(result.included.length <= 24);
+});
