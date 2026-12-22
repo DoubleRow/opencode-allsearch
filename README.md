@@ -5,6 +5,33 @@
 
 当前版本 **1.3.0**（2026-12-21）· 变更见 [CHANGELOG](./CHANGELOG.md) · [Releases](https://github.com/DoubleRow/opencode-fine.search/releases)
 
+## English
+
+**opencode-fine.search** turns your local OpenCode session database into a searchable asset:
+full-text search across user prompts, assistant replies, reasoning, tool inputs/outputs, and
+compaction summaries — without leaving the current page.
+
+Current version **1.3.0** (2026-12-21) · [CHANGELOG](./CHANGELOG.md) ·
+[Releases](https://github.com/DoubleRow/opencode-fine.search/releases)
+
+- **Search**: exact-first — SQLite FTS5 trigram for queries of 3+ characters, plus a short-word
+  FTS index for 1–2 character queries (e.g. CJK words); BM25 + segment/session RRF ranking.
+- **Local & read-only**: the source `opencode.db` is opened read-only; the sidecar index lives at
+  `~/.local/share/opencode-oc-search/index.db` (safe to delete and rebuild). Zero network calls,
+  zero LLM calls at index or query time, zero runtime dependencies.
+- **Two front ends**: Desktop GUI (non-modal search overlay + detail panel with read-only replay,
+  Psychoscript contract 1.22, aligned with OpenCode **2.6.6**) and a terminal TUI (`/fs` two-pane
+  route). Both share the same RPC: `search` / `read` / `summary` / `stream` / `status`.
+- **CLI**: `./bin/oc-search <query> [--any] [--limit N] [--session ID] [--dir PATH] [--json]`.
+- **Install**: `pnpm install` (dev-only dependencies), then add
+  `"/path/to/opencode-fine.search/plugin"` to `"plugins"` in your OpenCode config. On first load,
+  OpenCode 2.6.x Desktop asks you to confirm the plugin's `server-rpc` capability; after changing
+  `plugin/gui/*`, re-approve trust and fully restart Desktop.
+- **Links**: [Demo video (Chinese narration)](https://www.bilibili.com/video/BV1pd4t6XErW/) ·
+  [MIT License](./LICENSE) · [中文详细说明见下文](#opencode-finesearch)
+- **Limitations**: semantic (vector) search is not implemented; detailed docs, UI, and release
+  notes are primarily in Chinese.
+
 [![更好的opencode搜索演示封面](docs/media/opencode-search-cover.png)](https://www.bilibili.com/video/BV1pd4t6XErW/)
 
 ▶ **[观看 42 秒演示（B 站）](https://www.bilibili.com/video/BV1pd4t6XErW/)** ·
