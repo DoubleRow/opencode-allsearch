@@ -3,7 +3,7 @@
 把 OpenCode 本地会话库变成**可检索的资产**：正文、工具输出、思考过程都能搜；
 不切页面，在当前会话里就能看另一个会话的全文。
 
-当前版本 **1.3.0**（2026-12-21）· 变更见 [CHANGELOG](./CHANGELOG.md) · [Releases](https://github.com/DoubleRow/opencode-fine.search/releases)
+当前版本 **1.3.1**（2026-12-22）· 变更见 [CHANGELOG](./CHANGELOG.md) · [Releases](https://github.com/DoubleRow/opencode-fine.search/releases)
 
 ## English
 
@@ -11,7 +11,7 @@
 full-text search across user prompts, assistant replies, reasoning, tool inputs/outputs, and
 compaction summaries — without leaving the current page.
 
-Current version **1.3.0** (2026-12-21) · [CHANGELOG](./CHANGELOG.md) ·
+Current version **1.3.1** (2026-12-22) · [CHANGELOG](./CHANGELOG.md) ·
 [Releases](https://github.com/DoubleRow/opencode-fine.search/releases)
 
 - **Search**: exact-first — SQLite FTS5 trigram for queries of 3+ characters, plus a short-word
@@ -20,7 +20,7 @@ Current version **1.3.0** (2026-12-21) · [CHANGELOG](./CHANGELOG.md) ·
   `~/.local/share/opencode-oc-search/index.db` (safe to delete and rebuild). Zero network calls,
   zero LLM calls at index or query time, zero runtime dependencies.
 - **Two front ends**: Desktop GUI (non-modal search overlay + detail panel with read-only replay,
-  Psychoscript contract 1.22, aligned with OpenCode **2.6.6**) and a terminal TUI (`/fs` two-pane
+  Psychoscript contract 1.22, aligned with OpenCode **2.6.7**) and a terminal TUI (`/fs` two-pane
   route). Both share the same RPC: `search` / `read` / `summary` / `stream` / `status`.
 - **CLI**: `./bin/oc-search <query> [--any] [--limit N] [--session ID] [--dir PATH] [--json]`.
 - **Install**: `pnpm install` (dev-only dependencies), then add
@@ -87,7 +87,7 @@ Current version **1.3.0** (2026-12-21) · [CHANGELOG](./CHANGELOG.md) ·
 
 ## 安装
 
-前置：Node ≥ 22.5（使用内置 `node:sqlite`）、pnpm、OpenCode ≥ 2.2.5（开发与类型依赖已对齐 2.6.6）。
+前置：Node ≥ 22.5（使用内置 `node:sqlite`）、pnpm、OpenCode ≥ 2.2.5（开发与类型依赖已对齐 2.6.7）。
 
 ```bash
 pnpm install      # 只有开发依赖；运行时依赖为 0（TUI 源码直载，无需构建）

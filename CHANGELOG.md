@@ -4,6 +4,22 @@
 新增能力走 MINOR，破坏性变更走 MAJOR。每个正式版本发布时同步更新 `package.json` 与 `plugin/package.json`
 的 `version`，并把「未发布」段落切成带日期的版本标题。条目按 `新增 / 变更 / 修复 / 移除 / 性能 / 文档` 归类。
 
+## 1.3.1 — 2026-12-22
+
+版本维护，无功能变更：对齐 OpenCode 2.6.7。检索逻辑、排序、索引、片段格式与 GUI 行为一律未变。
+
+### 变更
+
+- `@opencode/{plugin,client,theme}` 2.6.6 → **2.6.7**（对齐宿主 `opencode v2.6.7`；
+  2.6.6 → 2.6.7 无 API 破坏，仅插件契约 1.22 → 1.23，新增音视频播放速率 / 音频位置控制，
+  本项目未使用）；`plugin/package.json` peer `@opencode/plugin` 同步 2.6.7；`@opentui/*`
+  维持 0.9.18、`effect` 4.1.0、`solid-js` 1.9.18，运行时不新增依赖。
+- `pnpm-workspace.yaml` 的 `minimumReleaseAgeExclude` 追加 2.6.7 系列包。
+- `plugin/gui/plugin.toml` 保持 `contract = "1.22"`：1.x 大版本兼容，宿主较新时不告警；
+  且不改 `plugin/gui/*` 文件，桌面端无需重新确认信任。
+- 文档同步：README（中英文版本号与依赖版本）、`docs/plan-gui-psychoscript.md`；
+  `tests/gui-psychoscript.test.mjs` 的版本断言同步 1.3.1。
+
 ## 1.3.0 — 2026-12-21
 
 恢复 Desktop GUI：用 OpenCode 2.6 Psychoscript（contract 1.22）重写，替代 1.2.5 退役的旧
