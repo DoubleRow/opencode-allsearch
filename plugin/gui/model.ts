@@ -17,6 +17,8 @@ export interface SearchItem {
   matchStart: number;
   matchEnd: number;
   score: number;
+  /** 智能模糊搜索精筛理由（仅 smartSearch 返回）。 */
+  reason?: string;
 }
 
 export interface SearchResult {
@@ -25,6 +27,168 @@ export interface SearchResult {
   terms: string[];
   candidates: number;
   items: SearchItem[];
+}
+
+export type SearchMode = "exact" | "smart";
+
+export interface SmartModelInfo {
+  providerID: string;
+  id: string;
+  name: string;
+  variant?: string;
+}
+
+export interface SmartSearchResult {
+  mode: string;
+  query: string;
+  terms: string[];
+  rewritten: string[];
+  candidates: number;
+  modelUsed: SmartModelInfo;
+  degraded: boolean;
+  reason: string;
+  items: SearchItem[];
+}
+
+export interface CatalogModel {
+  providerId: string;
+  modelId: string;
+  name: string;
+  providerName?: string;
+}
+
+export interface ComposerModel {
+  providerId: string;
+  modelId: string;
+  name?: string;
+  variant?: string;
+}
+
+export interface SmartModelChoice {
+  source: "fixed" | "composer" | "default";
+  /** 写入 ui.select 的值：固定模型为编码串，否则空串（跟随）。 */
+  choiceValue: string;
+  /** 发给 smartSearch 的模型；null 时服务端回退宿主默认模型。 */
+  request: { providerID: string; id: string } | null;
+  /** 界面展示用的生效模型名。 */
+  label: string;
+}
+
+export interface SmartModelChrome {
+  value: string;
+  options: { value: string; label: string }[];
+  effectiveLabel: string;
+}
+
+export function encodeModelChoice(model: { providerID: string; id: string }): string {
+  const providerID = String(model.providerID ?? "").trim();
+  const id = String(model.id ?? "").trim();
+  if (!providerID || !id) return "";
+  return `${providerID}/${id}`;
+}
+
+export function parseModelChoice(value: string): { providerID: string; id: string } | null {
+  const text = String(value ?? "").trim();
+  const slash = text.indexOf("/");
+  if (slash <= 0 || slash >= text.length - 1) return null;
+  const providerID = text.slice(0, slash).trim();
+  const id = text.slice(slash + 1).trim();
+  if (!providerID || !id) return null;
+  return { providerID, id };
+}
+
+function catalogModelLabel(entry: CatalogModel): string {
+  const provider = entry.providerName || entry.providerId || "";
+  return provider ? `${entry.name || entry.modelId} · ${provider}` : entry.name || entry.modelId;
+}
+
+/** 模型优先级：固定覆盖 > 当前会话 composer 模型 > 宿主默认（request 为 null）。 */
+export function resolveSmartModelChoice(
+  storedChoice: string,
+  composer: ComposerModel | null,
+  catalog: readonly CatalogModel[],
+): SmartModelChoice {
+  const fixed = parseModelChoice(storedChoice);
+  if (fixed) {
+    const match = catalog.find(
+      (entry) => entry.providerId === fixed.providerID && entry.modelId === fixed.id,
+    );
+    return {
+      source: "fixed",
+      choiceValue: encodeModelChoice(fixed),
+      request: fixed,
+      label: match ? catalogModelLabel(match) : `${fixed.providerID}/${fixed.id}`,
+    };
+  }
+  if (composer && composer.providerId && composer.modelId) {
+    const request = { providerID: composer.providerId, id: composer.modelId };
+    const match = catalog.find(
+      (entry) => entry.providerId === request.providerID && entry.modelId === request.id,
+    );
+    const fallbackName =
+      composer.name || `${composer.providerId}/${composer.modelId}`;
+    return {
+      source: "composer",
+      choiceValue: "",
+      request,
+      label: match ? catalogModelLabel(match) : fallbackName,
+    };
+  }
+  return {
+    source: "default",
+    choiceValue: "",
+    request: null,
+    label: "宿主默认模型",
+  };
+}
+
+/** 设置页与浮层共用的模型下拉选项；首项固定为跟随当前会话模型。 */
+export function buildModelOptions(
+  catalog: readonly CatalogModel[],
+  storedChoice = "",
+): { value: string; label: string }[] {
+  const options = [{ value: "", label: "跟随当前会话模型（自动）" }];
+  const seen = new Set<string>([""]);
+  for (const entry of catalog) {
+    const value = encodeModelChoice({ providerID: entry.providerId, id: entry.modelId });
+    if (!value || seen.has(value)) continue;
+    seen.add(value);
+    options.push({ value, label: catalogModelLabel(entry) });
+  }
+  const fixed = parseModelChoice(storedChoice);
+  if (fixed) {
+    const value = encodeModelChoice(fixed);
+    if (!seen.has(value)) {
+      seen.add(value);
+      options.push({ value, label: `${fixed.providerID}/${fixed.id}（已保存）` });
+    }
+  }
+  return options;
+}
+
+/** 用实际返回的 modelUsed 与模型目录生成展示名。 */
+export function smartModelUsedLabel(
+  modelUsed: SmartModelInfo | null | undefined,
+  catalog: readonly CatalogModel[],
+): string {
+  if (!modelUsed || !modelUsed.providerID || !modelUsed.id) return "";
+  const match = catalog.find(
+    (entry) =>
+      entry.providerId === modelUsed.providerID && entry.modelId === modelUsed.id,
+  );
+  if (match) return catalogModelLabel(match);
+  const name = String(modelUsed.name ?? "").trim();
+  if (name && name !== `${modelUsed.providerID}/${modelUsed.id}`) return name;
+  return `${modelUsed.providerID}/${modelUsed.id}`;
+}
+
+export function effectiveSearchTerms(
+  mode: SearchMode,
+  smartTerms: readonly string[],
+  query: string,
+): string[] {
+  if (mode === "smart" && smartTerms.length) return [...smartTerms];
+  return termsOf(query);
 }
 
 export interface ReadResult {
@@ -94,9 +258,13 @@ export const FILTERS: readonly FilterOption[] = [
 ];
 
 export const SEARCH_LIMIT = 100;
+/** 大模型模糊搜索返回上限（服务端精筛最多 20 条）。 */
+export const SMART_SEARCH_LIMIT = 20;
 /** 搜索列表只给首屏若干条读正文生成 snippet（冷盘随机读 100 条会让首屏等数秒）；其余选中时由详情 read 补。 */
 export const SEARCH_SNIPPET_LIMIT = 10;
 export const SEARCH_DEBOUNCE_MS = 120;
+/** 大模型模糊搜索需要两跳模型调用，防抖比精确搜索长。 */
+export const SMART_SEARCH_DEBOUNCE_MS = 350;
 export const PREVIEW_LINES = 20;
 export const DISPLAY_CHARS = 2000;
 export const STREAM_PAGE = 40;
@@ -109,6 +277,10 @@ export const RESULT_ROW_HEIGHT = 48;
 export const PREVIEW_TITLEBAR_H = 44;
 export const PREVIEW_FILTER_ROW_H = 40;
 export const PREVIEW_FILTER_WRAP_H = 74;
+/** 智能模糊模式额外模型选择栏高度。 */
+export const PREVIEW_SMART_BAR_H = 34;
+/** 智能模糊结果元信息行（AI 理解关键词/模型/降级原因）高度估算。 */
+export const PREVIEW_SMART_META_H = 44;
 export const PREVIEW_FOOTER_H = 30;
 export const PREVIEW_DIVIDERS_H = 3;
 
@@ -145,6 +317,8 @@ export interface Selection {
   hits: SearchItem[];
   at: number;
   index: number;
+  /** 高亮词：智能模糊模式为 AI 理解出的关键词，而不是整句自然语言。 */
+  terms?: string[];
 }
 
 /** 同会话的命中一起带上，供详情栏上一条/下一条。 */
@@ -153,6 +327,7 @@ export function selectionFor(
   hit: SearchItem,
   at = Date.now(),
   related?: readonly SearchItem[],
+  terms?: readonly string[],
 ): Selection {
   const hits: SearchItem[] = [];
   const sameSession = (related ?? []).filter((entry) => entry.sessionId === hit.sessionId);
@@ -164,7 +339,9 @@ export function selectionFor(
     hits.unshift(hit);
     index = 0;
   }
-  return { query, hits: [...hits], at, index };
+  const selection: Selection = { query, hits: [...hits], at, index };
+  if (terms && terms.length) selection.terms = [...terms];
+  return selection;
 }
 
 export function selectionHit(selection: Selection | null): SearchItem | undefined {
@@ -306,6 +483,10 @@ export interface OverlayLayoutInput {
   viewportHeight: number;
   /** 侧栏宽度；面板未显示时传 0。 */
   panelWidth?: number;
+  /** 智能模糊模式：额外模型选择栏。 */
+  smart?: boolean;
+  /** 智能模糊结果元信息行（AI 理解/模型/降级说明）。 */
+  smartMeta?: boolean;
 }
 
 export interface OverlayLayout {
@@ -322,14 +503,21 @@ export interface OverlayLayout {
 }
 
 /** 浮层内部 chrome（顶栏/筛选/底栏/分隔线）的估算高度；无 DOM 测量时的确定性口径。 */
-export function overlayChromeHeight(cardWidth: number): { height: number; filtersWrap: boolean } {
+export function overlayChromeHeight(
+  cardWidth: number,
+  options: { smart?: boolean; smartMeta?: boolean } = {},
+): { height: number; filtersWrap: boolean } {
   const filtersWrap = cardWidth < 440;
   const filters = filtersWrap ? PREVIEW_FILTER_WRAP_H : PREVIEW_FILTER_ROW_H;
+  const smartExtra = options.smart
+    ? PREVIEW_SMART_BAR_H + (options.smartMeta ? PREVIEW_SMART_META_H : 0)
+    : 0;
   return {
     filtersWrap,
     height:
       PREVIEW_TITLEBAR_H +
       filters +
+      smartExtra +
       PREVIEW_FOOTER_H +
       PREVIEW_DIVIDERS_H +
       8,
@@ -356,7 +544,10 @@ export function overlayLayout(input: OverlayLayoutInput): OverlayLayout {
   const limit = Math.max(8, available - cardWidth - 8);
   const cardLeft = Math.max(8, Math.min(centered, limit));
   const cardTop = Math.max(12, Math.min(64, Math.round(viewportHeight * 0.08)));
-  const chrome = overlayChromeHeight(cardWidth);
+  const chrome = overlayChromeHeight(cardWidth, {
+    smart: input.smart === true,
+    smartMeta: input.smartMeta === true,
+  });
   const maxCardHeight = Math.max(
     180,
     Math.min(760, Math.round(viewportHeight * 0.74), viewportHeight - cardTop - 24),

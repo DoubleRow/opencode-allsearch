@@ -304,7 +304,7 @@ export function SearchOverlay(props: SearchOverlayProps) {
       props.panelVisible() && panel ? panel.getBoundingClientRect().width : 0;
 
     // 缓存的会话时间线也会渲染标题行入口，只认当前在视口里的那个。
-    const entries = Array.from(document.querySelectorAll<HTMLElement>(".oc-search-entry"));
+    const entries = Array.from(document.querySelectorAll<HTMLElement>(".oc-allsearch-entry"));
     const visibleEntry =
       entries.find((element) => {
         const rect = element.getBoundingClientRect();

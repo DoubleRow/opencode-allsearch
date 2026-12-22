@@ -17,7 +17,7 @@ import {
 } from "../lib/index-db.mjs";
 
 function withIndex(fn) {
-  const dir = mkdtempSync(join(tmpdir(), "oc-search-test-"));
+  const dir = mkdtempSync(join(tmpdir(), "oc-allsearch-test-"));
   const path = join(dir, "index.db");
   const db = openIndex(path);
   try {
@@ -192,7 +192,7 @@ test("1–2 字 LIKE 查询不被时间倒序截断，老片段仍可命中", ()
     );
   }));
 test("摘要首尾片段查询走复合索引，旧索引写打开自动补建", () => {
-  const dir = mkdtempSync(join(tmpdir(), "oc-search-test-"));
+  const dir = mkdtempSync(join(tmpdir(), "oc-allsearch-test-"));
   const path = join(dir, "index.db");
   try {
     let db = openIndex(path);
@@ -230,7 +230,7 @@ test("摘要首尾片段查询走复合索引，旧索引写打开自动补建",
 
 
 test("短词索引随更新/删除同步，旧 v5 写打开自动回填到 v7", () => {
-  const dir = mkdtempSync(join(tmpdir(), "oc-search-test-"));
+  const dir = mkdtempSync(join(tmpdir(), "oc-allsearch-test-"));
   const path = join(dir, "index.db");
   let db;
   try {

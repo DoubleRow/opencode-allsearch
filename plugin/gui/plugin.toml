@@ -1,8 +1,12 @@
 #:schema ../../node_modules/@opencode/plugin/gui-experimental/plugin.schema.json
-id = "opencode-fine-search"
-name = "OpenCode Fine Search"
-version = "1.3.0"
+id = "opencode-allsearch"
+name = "AllSearch"
+version = "1.4.0"
 contract = "1.22"
 entry = "init.ts"
-description = "OpenCode 会话全文检索"
+description = "OpenCode all-session search: human-first Desktop UI + optional LLM fuzzy search"
 capabilities = ["server-rpc"]
+
+[[stores]]
+name = "smart-model"
+scope = "global"

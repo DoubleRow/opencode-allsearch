@@ -1,8 +1,7 @@
 {
-  "name": "opencode-fine.search",
-  "version": "1.3.1",
-  "description": "OpenCode 会话全文检索：Desktop GUI + TUI 插件 + 旁路精确索引",
-  "private": true,
+  "name": "opencode-allsearch",
+  "version": "1.4.0",
+  "description": "OpenCode all-session search: human-first Desktop GUI + TUI over a local FTS5 index, with optional LLM fuzzy search.",
   "type": "module",
   "packageManager": "pnpm@12.11.2",
   "scripts": {
@@ -22,5 +21,60 @@
     "oxlint": "^1.91.0",
     "solid-js": "1.9.18",
     "typescript": "5.9.3"
+  },
+  "license": "MIT",
+  "homepage": "https://github.com/DoubleRow/opencode-allsearch#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/DoubleRow/opencode-allsearch.git"
+  },
+  "bugs": {
+    "url": "https://github.com/DoubleRow/opencode-allsearch/issues"
+  },
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "session-search",
+    "full-text-search",
+    "fts5",
+    "sqlite",
+    "desktop",
+    "tui",
+    "psychoscript",
+    "fuzzy-search",
+    "llm",
+    "local-first"
+  ],
+  "bin": {
+    "oc-allsearch": "./bin/oc-allsearch"
+  },
+  "files": [
+    "bin",
+    "lib",
+    "plugin",
+    "README.md",
+    "README.zh-CN.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "exports": {
+    ".": "./plugin/index.ts",
+    "./rpc": "./plugin/rpc.ts",
+    "./tui": "./plugin/tui.tsx",
+    "./gui-experimental": "./plugin/gui/plugin.toml",
+    "./package.json": "./package.json"
+  },
+  "peerDependencies": {
+    "@opencode/plugin": "2.6.7",
+    "@opentui/core": ">=0.9.18",
+    "@opentui/solid": ">=0.9.18",
+    "solid-js": ">=1.9.0"
+  },
+  "engines": {
+    "node": ">=22.5"
+  },
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org",
+    "access": "public"
   }
 }

@@ -22,7 +22,10 @@ const ui = {
   button: (props) => ({ type: "button", props: props || {}, children: [] }),
   badge: (props) => ({ type: "badge", props: props || {}, children: [] }),
   segmented: (props) => ({ type: "segmented", props: props || {}, children: [] }),
+  select: (props) => ({ type: "select", props: props || {}, children: [] }),
   field: (props) => ({ type: "field", props: props || {}, children: [] }),
+  settingsList: (props, rows) => ({ type: "settingsList", props: props || {}, rows: rows || [], children: rows || [] }),
+  settingsRow: (props, control) => ({ type: "settingsRow", props: props || {}, control, children: control ? [control] : [] }),
   loader: (props) => ({ type: "loader", props: props || {}, children: [] }),
   virtualList: (props) => ({ type: "virtualList", props: props || {}, children: [] }),
   keybind: (props) => ({ type: "keybind", props: props || {}, children: [] }),
@@ -212,7 +215,35 @@ function createEnv(rpcHandler) {
   const panels = [];
   const titlebars = [];
   const commands = [];
+  const settings = [];
   const disposing = createSignal();
+  let composerModel = {
+    providerId: "opencode-go",
+    modelId: "deepseek-v4.1-flash",
+    name: "DeepSeek V4.1 Flash",
+    variant: "high",
+  };
+  let catalogModels = [
+    {
+      providerId: "opencode-go",
+      modelId: "deepseek-v4.1-flash",
+      name: "DeepSeek V4.1 Flash",
+      providerName: "OpenCode Go",
+      free: false,
+      paid: true,
+    },
+    {
+      providerId: "deepseek",
+      modelId: "deepseek-flash",
+      name: "DeepSeek Flash",
+      providerName: "DeepSeek",
+      free: false,
+      paid: true,
+    },
+  ];
+  const modelsChanged = createSignal();
+  const storeValues = new Map();
+  const storeSignals = new Map();
 
   const sessions = new Map([
     [
@@ -348,11 +379,51 @@ function createEnv(rpcHandler) {
       return { dismiss() {} };
     },
   };
+  const Composer = {
+    Model() {
+      return composerModel;
+    },
+  };
+  const Models = {
+    List() {
+      return catalogModels.slice();
+    },
+    Get(providerId, modelId) {
+      const entry = catalogModels.find(
+        (model) => model.providerId === providerId && model.modelId === modelId,
+      );
+      return entry ? { modelName: entry.name, providerName: entry.providerName } : {};
+    },
+    Changed: modelsChanged,
+  };
+  const Store = {
+    Value(name, defaultValue) {
+      if (!storeSignals.has(name)) storeSignals.set(name, createSignal());
+      if (!storeValues.has(name)) storeValues.set(name, defaultValue);
+      const signal = storeSignals.get(name);
+      let version = 0;
+      return {
+        Get() {
+          return storeValues.get(name);
+        },
+        Set(value) {
+          if (storeValues.get(name) === value) return;
+          storeValues.set(name, value);
+          version += 1;
+          signal.Fire(value);
+        },
+        Version() {
+          return version;
+        },
+        Changed: signal,
+      };
+    },
+  };
   const Editor = createEditor("");
-  const services = { Server, Sessions, Servers, Layout, Tabs, System, Toast };
+  const services = { Server, Sessions, Servers, Layout, Tabs, System, Toast, Composer, Models, Store };
 
   const ctx = {
-    id: "opencode-fine-search",
+    id: "opencode-allsearch",
     half: "window",
     contract: "1.22",
     options: {},
@@ -387,7 +458,8 @@ function createEnv(rpcHandler) {
     AddMenuItem() {
       return { Withdraw() {}, Refresh() {} };
     },
-    AddSetting() {
+    AddSetting(spec) {
+      settings.push(spec);
       return { Withdraw() {}, Refresh() {} };
     },
     AddSettingsPage() {
@@ -451,6 +523,15 @@ function createEnv(rpcHandler) {
     copied,
     toasts,
     disposing,
+    settings,
+    storeValues,
+    setComposerModel(model) {
+      composerModel = model;
+    },
+    setModels(models) {
+      catalogModels = models;
+      modelsChanged.Fire();
+    },
     setRouted(id) {
       routedId = id;
     },
@@ -1491,6 +1572,499 @@ test("GUI：悬停不驱动结果列表滚动，键盘导航才更新 scrollToIn
   results = findOne(env.renderOverlay(), (node) => node.type === "virtualList");
   assert.equal(results.props.scrollToIndex, undefined);
   assert.equal(results.props.rowVersions[2], "active");
+
+  env.disposing.Fire("reload");
+});
+
+test("GUI：智能模糊开关、模型跟随/固定/默认回退、AI 关键词高亮与设置同步", async () => {
+  const smartItems = [
+    {
+      segmentId: 101,
+      sessionId: "ses_a",
+      messageId: "msg_a1",
+      kind: "assistant",
+      ts: 1_700_000_000_000,
+      title: "会话甲",
+      directory: "/work/alpha",
+      snippet: "索引重建很慢，后来把同步改成后台任务",
+      matchStart: 0,
+      matchEnd: 4,
+      score: 1,
+      reason: "直接解释了解决过程",
+    },
+    {
+      segmentId: 102,
+      sessionId: "ses_b",
+      messageId: "msg_b1",
+      kind: "assistant",
+      ts: 1_700_000_001_000,
+      title: "会话乙",
+      directory: "/work/beta",
+      snippet: "后台同步失败时回退重试",
+      matchStart: 0,
+      matchEnd: 4,
+      score: 0.8,
+    },
+  ];
+  const smartRpc = async (method, input) => {
+    if (method === "search") {
+      return {
+        mode: "fts",
+        query: input.query,
+        terms: [input.query],
+        candidates: 1,
+        items: [{ ...smartItems[0], snippet: "连接池精确命中" }],
+      };
+    }
+    if (method === "smartSearch") {
+      const model = input.model ?? { providerID: "opencode-go", id: "deepseek-v4.1-flash" };
+      return {
+        mode: "smart",
+        query: input.query,
+        terms: ["索引重建", "后台同步"],
+        rewritten: ["索引重建很慢 解决"],
+        candidates: 4,
+        modelUsed: { ...model, name: `${model.providerID}/${model.id}` },
+        degraded: false,
+        reason: "",
+        items: smartItems,
+      };
+    }
+    if (method === "summary") {
+      return {
+        source: "llm",
+        project: "alpha",
+        doing: "查索引",
+        solved: "改后台同步",
+        sessionCount: 1,
+        lastActive: 1,
+      };
+    }
+    if (method === "read") {
+      return {
+        segmentId: input.segmentId,
+        messageId: "msg_a1",
+        sessionId: "ses_a",
+        kind: "assistant",
+        ts: 1,
+        messageType: "assistant",
+        title: "会话甲",
+        directory: "/work/alpha",
+        text: "索引重建很慢，后来把同步改成后台任务，后台同步超时已修复。",
+      };
+    }
+    throw new Error(`unexpected method ${method}`);
+  };
+
+  const env = createEnv(smartRpc);
+  env.openOverlay();
+  await wait(45);
+
+  // 默认精确模式：占位、没有模型栏、只调用原 search RPC。
+  let overlay = env.renderOverlay();
+  assert.equal(
+    findOne(overlay, (node) => node.type === "field").props.placeholder,
+    "搜索全部会话正文…",
+  );
+  assert.equal(
+    findOne(overlay, (node) => node.type === "segmented" && node.props.key === "mode-seg").props.value,
+    "exact",
+  );
+  assert.equal(
+    findOne(overlay, (node) => node.type === "select" && node.props.key === "smart-model-select"),
+    undefined,
+  );
+  env.editor.__setText("连接池");
+  await wait(160);
+  await wait(150);
+  assert.equal(env.rpcCalls.filter((call) => call.method === "smartSearch").length, 0);
+  assert.equal(env.rpcCalls.find((call) => call.method === "search").input.model, undefined);
+
+  // 切到智能模糊：立即用当前查询重跑，模型跟随当前会话 composer（不继承 variant）。
+  findOne(
+    env.renderOverlay(),
+    (node) => node.type === "segmented" && node.props.key === "mode-seg",
+  ).props.onChange({ value: "smart" });
+  await wait(20);
+  const firstSmart = env.rpcCalls.filter((call) => call.method === "smartSearch");
+  assert.equal(firstSmart.length, 1);
+  assert.equal(firstSmart[0].options?.timeout, 70);
+  assert.equal(firstSmart[0].input.query, "连接池");
+  assert.equal(firstSmart[0].input.limit, 20);
+  assert.equal(firstSmart[0].input.includeReasoning, true);
+  assert.equal(firstSmart[0].input.includeTools, true);
+  assert.equal(firstSmart[0].input.snippetLimit, 10);
+  assert.deepEqual(firstSmart[0].input.model, {
+    providerID: "opencode-go",
+    id: "deepseek-v4.1-flash",
+  });
+  assert.equal("variant" in firstSmart[0].input.model, false);
+
+  await wait(160);
+  overlay = env.renderOverlay();
+  assert.equal(
+    findOne(overlay, (node) => node.type === "field").props.placeholder,
+    "用一句话描述你要找的内容…",
+  );
+  const metaText = collectText(overlay);
+  assert.match(metaText, /AI 理解：索引重建 · 后台同步/);
+  assert.match(metaText, /模型：DeepSeek V4\.1 Flash · OpenCode Go/);
+  assert.match(metaText, /改写：索引重建很慢 解决/);
+  const modelSelect = findOne(
+    overlay,
+    (node) => node.type === "select" && node.props.key === "smart-model-select",
+  );
+  assert.ok(modelSelect);
+  assert.equal(modelSelect.props.value, "");
+  assert.deepEqual(modelSelect.props.options[0], {
+    value: "",
+    label: "跟随当前会话模型（自动）",
+  });
+  assert.ok(
+    modelSelect.props.options.some(
+      (option) => option.value === "deepseek/deepseek-flash",
+    ),
+  );
+
+  // 详情原文高亮 AI 理解词，而不是整句自然语言查询。
+  const detail = env.renderDetail("ses_a");
+  const detailText = collectText(detail).replace(/\n/g, "");
+  assert.match(detailText, /后台同步超时已修复/);
+  assert.match(detailText, /AI 理由直接解释了解决过程/);
+  let accentedSmartTerm = false;
+  walk(detail, (node) => {
+    if (node.type !== "rich") return;
+    for (const item of node.items ?? []) {
+      if (
+        item &&
+        typeof item === "object" &&
+        item.color === "accent" &&
+        (item.text === "索引重建" || item.text === "后台同步")
+      ) {
+        accentedSmartTerm = true;
+      }
+    }
+  });
+  assert.equal(accentedSmartTerm, true);
+
+  // 浮层快捷切换模型：写入 smart-model Store 并自动重跑当前查询。
+  const beforeSwitch = env.rpcCalls.filter((call) => call.method === "smartSearch").length;
+  findOne(
+    env.renderOverlay(),
+    (node) => node.type === "select" && node.props.key === "smart-model-select",
+  ).props.onChange({ value: "deepseek/deepseek-flash" });
+  await wait(20);
+  assert.equal(env.storeValues.get("smart-model"), "deepseek/deepseek-flash");
+  const afterSwitch = env.rpcCalls.filter((call) => call.method === "smartSearch");
+  assert.equal(afterSwitch.length, beforeSwitch + 1);
+  assert.deepEqual(afterSwitch[afterSwitch.length - 1].input.model, {
+    providerID: "deepseek",
+    id: "deepseek-flash",
+  });
+  assert.match(collectText(env.renderOverlay()), /生效：DeepSeek Flash · DeepSeek/);
+
+  // Settings › Plugins 入口共用同一 Store。
+  const setting = env.settings.find((entry) => entry.id === "smart-model");
+  assert.ok(setting);
+  const settingView = {
+    Memo(_key, _version, build) {
+      return build();
+    },
+    Handler(callback) {
+      return callback;
+    },
+  };
+  const settingNode = setting.render(settingView);
+  const settingSelect = findOne(
+    settingNode,
+    (node) => node.type === "select" && node.props.key === "smart-model-setting-select",
+  );
+  assert.ok(settingSelect);
+  assert.equal(settingSelect.props.value, "deepseek/deepseek-flash");
+  const beforeSetting = env.rpcCalls.filter((call) => call.method === "smartSearch").length;
+  settingSelect.props.onChange({ value: "" });
+  await wait(20);
+  assert.equal(env.storeValues.get("smart-model"), "");
+  assert.equal(
+    env.rpcCalls.filter((call) => call.method === "smartSearch").length,
+    beforeSetting + 1,
+  );
+  assert.deepEqual(
+    env.rpcCalls.filter((call) => call.method === "smartSearch").at(-1).input.model,
+    { providerID: "opencode-go", id: "deepseek-v4.1-flash" },
+  );
+
+  // 切换当前会话模型后，下一次查询自动跟随新模型；搜索防抖 350ms。
+  env.setComposerModel({
+    providerId: "deepseek",
+    modelId: "deepseek-flash",
+    name: "DeepSeek Flash",
+    variant: "high",
+  });
+  const countBeforeTyping = env.rpcCalls.filter((call) => call.method === "smartSearch").length;
+  env.editor.__setText("上次索引重建的问题");
+  await wait(250);
+  assert.equal(
+    env.rpcCalls.filter((call) => call.method === "smartSearch").length,
+    countBeforeTyping,
+  );
+  await wait(180);
+  const followed = env.rpcCalls.filter((call) => call.method === "smartSearch");
+  assert.equal(followed.length, countBeforeTyping + 1);
+  assert.equal(followed.at(-1).input.query, "上次索引重建的问题");
+  assert.deepEqual(followed.at(-1).input.model, {
+    providerID: "deepseek",
+    id: "deepseek-flash",
+  });
+  assert.equal("variant" in followed.at(-1).input.model, false);
+
+  // 没有当前 composer 模型且无固定覆盖：不传 model，由服务端回退宿主默认模型。
+  env.setComposerModel(null);
+  env.editor.__setText("没有当前模型时");
+  await wait(400);
+  await wait(20);
+  const noModelCall = env.rpcCalls.filter((call) => call.method === "smartSearch").at(-1);
+  assert.equal(noModelCall.input.query, "没有当前模型时");
+  assert.equal("model" in noModelCall.input, false);
+
+  env.disposing.Fire("reload");
+});
+
+test("GUI：智能模糊降级/空结果/错误重试与切回精确模式丢弃过期响应", async () => {
+  const items = [
+    {
+      segmentId: 201,
+      sessionId: "ses_a",
+      messageId: "m1",
+      kind: "assistant",
+      ts: 10,
+      title: "会话甲",
+      directory: "/work/alpha",
+      snippet: "索引重建同义词候选",
+      matchStart: 0,
+      matchEnd: 4,
+      score: 1,
+    },
+    {
+      segmentId: 202,
+      sessionId: "ses_b",
+      messageId: "m2",
+      kind: "assistant",
+      ts: 20,
+      title: "会话乙",
+      directory: "/work/beta",
+      snippet: "后台任务候选",
+      matchStart: 0,
+      matchEnd: 4,
+      score: 0.9,
+    },
+  ];
+  let smartMode = "degraded";
+  let smartCalls = 0;
+  let pendingSlow = null;
+  const rpc = async (method, input) => {
+    if (method === "search") {
+      return {
+        mode: "fts",
+        query: input.query,
+        terms: [input.query],
+        candidates: 1,
+        items: [{ ...items[0], segmentId: 301, snippet: "精确模式命中" }],
+      };
+    }
+    if (method === "smartSearch") {
+      smartCalls += 1;
+      if (smartMode === "degraded") {
+        return {
+          mode: "smart",
+          query: input.query,
+          terms: ["索引重建", "后台任务"],
+          rewritten: [],
+          candidates: 2,
+          modelUsed: {
+            providerID: "opencode-go",
+            id: "deepseek-v4.1-flash",
+            name: "DeepSeek V4.1 Flash",
+          },
+          degraded: true,
+          reason: "AI 精筛失败，以下为本地候选：精筛超时",
+          items,
+        };
+      }
+      if (smartMode === "empty") {
+        return {
+          mode: "smart",
+          query: input.query,
+          terms: ["不存在的词"],
+          rewritten: [],
+          candidates: 0,
+          modelUsed: {
+            providerID: "opencode-go",
+            id: "deepseek-v4.1-flash",
+            name: "DeepSeek V4.1 Flash",
+          },
+          degraded: false,
+          reason: "本地索引没有命中这些关键词",
+          items: [],
+        };
+      }
+      if (smartMode === "error") {
+        throw new Error("模型不可用：provider 未连接");
+      }
+      if (smartMode === "fast") {
+        return {
+          mode: "smart",
+          query: input.query,
+          terms: ["新关键词"],
+          rewritten: [],
+          candidates: 1,
+          modelUsed: {
+            providerID: "deepseek",
+            id: "deepseek-flash",
+            name: "DeepSeek Flash",
+          },
+          degraded: false,
+          reason: "",
+          items: [{ ...items[0], segmentId: 401, snippet: "新关键词命中" }],
+        };
+      }
+      if (smartMode === "slow") {
+        return await new Promise((resolve) => {
+          pendingSlow = resolve;
+        });
+      }
+    }
+    if (method === "summary") {
+      return {
+        source: "llm",
+        project: "alpha",
+        doing: "doing",
+        solved: "solved",
+        sessionCount: 1,
+        lastActive: 1,
+      };
+    }
+    if (method === "read") {
+      return {
+        segmentId: input.segmentId,
+        messageId: "m",
+        sessionId: "ses_a",
+        kind: "assistant",
+        ts: 1,
+        messageType: "assistant",
+        title: "会话甲",
+        directory: "/work/alpha",
+        text: `原文-${input.segmentId}`,
+      };
+    }
+    throw new Error(`unexpected method ${method}`);
+  };
+
+  const env = createEnv(rpc);
+  env.openOverlay();
+  await wait(45);
+  findOne(
+    env.renderOverlay(),
+    (node) => node.type === "segmented" && node.props.key === "mode-seg",
+  ).props.onChange({ value: "smart" });
+  await wait(20);
+  assert.equal(smartCalls, 0);
+
+  // 智能模式防抖 350ms。
+  env.editor.__setText("索引重建怎么解决");
+  await wait(250);
+  assert.equal(smartCalls, 0);
+  await wait(140);
+  assert.equal(smartCalls, 1);
+  await wait(150);
+  let overlay = env.renderOverlay();
+  let text = collectText(overlay);
+  assert.match(text, /AI 理解：索引重建 · 后台任务/);
+  assert.match(text, /AI 精筛失败，以下为本地候选：精筛超时/);
+  let list = findOne(overlay, (node) => node.type === "virtualList");
+  assert.ok(list);
+  assert.equal(list.props.count, 2);
+
+  // 空结果：显示 AI 理解与明确原因，不显示虚假列表。
+  smartMode = "empty";
+  env.editor.__setText("不存在的词");
+  await wait(420);
+  await wait(20);
+  overlay = env.renderOverlay();
+  text = collectText(overlay);
+  assert.match(text, /AI 理解：不存在的词/);
+  assert.match(text, /本地索引没有命中这些关键词/);
+  assert.equal(findOne(overlay, (node) => node.type === "virtualList"), undefined);
+
+  // 失败：显式报错并可重试；重试成功恢复结果。
+  smartMode = "error";
+  env.editor.__setText("坏模型");
+  await wait(420);
+  await wait(20);
+  overlay = env.renderOverlay();
+  assert.match(collectText(overlay), /智能搜索失败：模型不可用：provider 未连接/);
+  const retry = findOne(
+    overlay,
+    (node) => node.type === "button" && node.props?.text === "重试",
+  );
+  assert.ok(retry);
+  const beforeRetry = smartCalls;
+  retry.props.onPress({ kind: "press" });
+  await wait(20);
+  assert.equal(smartCalls, beforeRetry + 1);
+  assert.match(collectText(env.renderOverlay()), /智能搜索失败：模型不可用/);
+
+  smartMode = "fast";
+  findOne(
+    env.renderOverlay(),
+    (node) => node.type === "button" && node.props?.text === "重试",
+  ).props.onPress({ kind: "press" });
+  await wait(20);
+  text = collectText(env.renderOverlay());
+  assert.match(text, /AI 理解：新关键词/);
+  assert.match(text, /模型：DeepSeek Flash · DeepSeek/);
+  list = findOne(env.renderOverlay(), (node) => node.type === "virtualList");
+  assert.ok(list);
+  assert.equal(list.props.count, 1);
+
+  // 在途智能请求：切回精确模式后旧响应到达必须被丢弃。
+  smartMode = "slow";
+  env.editor.__setText("慢问题");
+  await wait(400);
+  await wait(20);
+  assert.ok(pendingSlow);
+  findOne(
+    env.renderOverlay(),
+    (node) => node.type === "segmented" && node.props.key === "mode-seg",
+  ).props.onChange({ value: "exact" });
+  await wait(150);
+  await wait(140);
+  overlay = env.renderOverlay();
+  let exactList = findOne(overlay, (node) => node.type === "virtualList");
+  assert.ok(exactList);
+  assert.match(collectText(exactList.props.renderRow(0)), /精确模式命中/);
+  pendingSlow({
+    mode: "smart",
+    query: "慢问题",
+    terms: ["旧智能词"],
+    rewritten: [],
+    candidates: 1,
+    modelUsed: {
+      providerID: "opencode-go",
+      id: "deepseek-v4.1-flash",
+      name: "DeepSeek V4.1 Flash",
+    },
+    degraded: false,
+    reason: "",
+    items: [{ ...items[0], segmentId: 999, snippet: "过期智能结果" }],
+  });
+  await wait(30);
+  const afterStale = env.renderOverlay();
+  assert.doesNotMatch(collectText(afterStale), /AI 理解：旧智能词/);
+  exactList = findOne(afterStale, (node) => node.type === "virtualList");
+  assert.ok(exactList);
+  assert.match(collectText(exactList.props.renderRow(0)), /精确模式命中/);
+  assert.doesNotMatch(collectText(exactList.props.renderRow(0)), /过期智能结果/);
 
   env.disposing.Fire("reload");
 });

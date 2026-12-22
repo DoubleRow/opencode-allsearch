@@ -34,7 +34,7 @@
 
 ## 3. 现状（执行前先读）
 
-- 索引：`~/.local/share/opencode-oc-search/index.db`，表 `session / message / segment / segment_fts / meta`，schema_version = 1
+- 索引：`~/.local/share/opencode-allsearch/index.db`，表 `session / message / segment / segment_fts / meta`，schema_version = 1
 - 检索：`lib/index-db.mjs`（FTS5 trigram + LIKE 兜底 + BM25/RRF）
 - 同步：`plugin/worker.mjs`（消息指纹增量）
 - RPC：`plugin/rpc.ts`（`search` / `read` / `status`）

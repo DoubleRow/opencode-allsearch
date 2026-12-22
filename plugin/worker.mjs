@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 /**
- * oc-search sidecar — 建库与检索的 Node 进程。
+ * oc-allsearch sidecar — 建库与检索的 Node 进程。
  *
  * 两种运行方式：
  *   1. 常驻：node worker.mjs --serve      （stdin/stdout 行式 JSON-RPC，供 server 插件调用）
  *   2. 单次：node worker.mjs sync|status|search|read …（验收与脚本）
  *
- * 只读打开 opencode.db；只写 ~/.local/share/opencode-oc-search/index.db。
+ * 只读打开 opencode.db；只写 ~/.local/share/opencode-allsearch/index.db。
  */
 
 import { existsSync, renameSync, rmSync, statSync } from "node:fs";
@@ -36,6 +36,7 @@ import {
   searchSegments,
   sessionStream,
   setMeta,
+  smartCandidates,
   upsertSession,
   warmSearchCache,
   invalidateSearchCache,
@@ -61,7 +62,7 @@ const MEMORY_TTL_MS = 10 * 60 * 1000;
  * 所以超过这阈值时「另起新库 + 原子换代」既更快，也顺手清掉碎片。
  */
 const REBUILD_THRESHOLD = (() => {
-  const raw = Number(process.env.OC_SEARCH_REBUILD_THRESHOLD);
+  const raw = Number(process.env.OC_ALLSEARCH_REBUILD_THRESHOLD);
   return Number.isInteger(raw) && raw > 0 ? raw : 2000;
 })();
 
@@ -85,7 +86,7 @@ const DEFER_BACKGROUND_SYNC =
 let backgroundSyncTimer = null;
 
 function log(message) {
-  if (process.env.OC_SEARCH_VERBOSE === "1") {
+  if (process.env.OC_ALLSEARCH_VERBOSE === "1") {
     process.stderr.write(`${message}\n`);
   }
 }
@@ -454,7 +455,7 @@ function scheduleBackgroundSync(delay = 0) {
     // 独立进程同步：源库/索引冷盘读写再慢也不占用常驻 worker 的检索/预览事件循环。
     void runIsolatedSync().catch((error) => {
       process.stderr.write(
-        `oc-search 后台同步失败: ${error instanceof Error ? error.message : String(error)}\n`,
+        `oc-allsearch 后台同步失败: ${error instanceof Error ? error.message : String(error)}\n`,
       );
     });
   }, delay);
@@ -481,7 +482,7 @@ function runIsolatedSync() {
   if (isolatedSync) return isolatedSync;
   const promise = new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [workerPath, "sync", "--json"], {
-      env: { ...process.env, OC_SEARCH_VERBOSE: "" },
+      env: { ...process.env, OC_ALLSEARCH_VERBOSE: "" },
       stdio: ["ignore", "pipe", "pipe"],
     });
     isolatedChild = child;
@@ -1025,6 +1026,29 @@ async function doSearch(params = {}) {
   });
 }
 
+async function doSmartCandidates(params = {}) {
+  await ensureFresh({ force: params.forceSync === true });
+  const db = getIndex();
+  const terms = Array.isArray(params.terms)
+    ? params.terms
+        .slice(0, 16)
+        .map((term) => String(term ?? "").trim())
+        .filter(Boolean)
+    : [];
+  if (!terms.length) return { terms: [], matched: 0, candidates: [] };
+  const options = {
+    limit: Number(params.limit) || undefined,
+    maxPerSession: Number(params.maxPerSession) || undefined,
+    overflowMaxPerSession: Number(params.overflowMaxPerSession) || undefined,
+    maxChars: Number(params.maxChars) || undefined,
+    since: Number(params.since) || undefined,
+    until: Number(params.until) || undefined,
+    includeReasoning: params.includeReasoning === true,
+    includeTools: params.includeTools !== false,
+  };
+  return smartCandidates(db, terms, options);
+}
+
 async function doStream(params = {}) {
   await ensureFresh();
   const db = getIndex();
@@ -1179,9 +1203,9 @@ search 选项:
 
 环境变量:
   OPENCODE_DB           覆盖会话库路径
-  OC_SEARCH_INDEX       覆盖索引文件路径
-  OC_SEARCH_REBUILD_THRESHOLD  积压多少条改走重建（默认 2000）
-  OC_SEARCH_VERBOSE=1   输出同步进度到 stderr
+  OC_ALLSEARCH_INDEX       覆盖索引文件路径
+  OC_ALLSEARCH_REBUILD_THRESHOLD  积压多少条改走重建（默认 2000）
+  OC_ALLSEARCH_VERBOSE=1   输出同步进度到 stderr
 `;
 
 function parseArgs(argv) {
@@ -1447,6 +1471,8 @@ async function handleRequest(request) {
       return runIsolatedSync();
     case "search":
       return doSearch(params);
+    case "smartCandidates":
+      return doSmartCandidates(params);
     case "summary":
       return doSummary(params);
     case "stream":
@@ -1492,7 +1518,7 @@ function writeRpcError(id, error) {
 
 async function serve() {
   const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
-  process.stderr.write(`oc-search sidecar 就绪，索引 ${INDEX_PATH}\n`);
+  process.stderr.write(`oc-allsearch sidecar 就绪，索引 ${INDEX_PATH}\n`);
 
   let inFlight = 0;
   /** 搜索串行执行；取消可跳过尚未开始的旧查询，避免打字过程中旧扫描排队占满磁盘。 */
@@ -1552,7 +1578,7 @@ async function serve() {
     }
 
     inFlight += 1;
-    if (request?.method === "search") {
+    if (request?.method === "search" || request?.method === "smartCandidates") {
       searchQueue.push(request);
       void pumpSearchQueue();
     } else {
@@ -1604,7 +1630,7 @@ async function main() {
     closeIndex();
     process.exitCode = code;
   } catch (error) {
-    process.stderr.write(`oc-search 失败: ${error?.message || error}\n`);
+    process.stderr.write(`oc-allsearch 失败: ${error?.message || error}\n`);
     closeIndex();
     process.exitCode = 1;
   }

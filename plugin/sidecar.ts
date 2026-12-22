@@ -36,7 +36,7 @@ function isExecutable(path: string): boolean {
 }
 
 function resolveNode(): string {
-  const explicit = process.env.OC_SEARCH_NODE;
+  const explicit = process.env.OC_ALLSEARCH_NODE;
   if (explicit) return explicit;
 
   const names = process.platform === "win32" ? ["node.exe"] : ["node"];
@@ -57,7 +57,7 @@ function resolveNode(): string {
   }
 
   throw new SidecarError(
-    "找不到 node 可执行文件；请安装 Node.js，或设置 OC_SEARCH_NODE 指向 node 的绝对路径",
+    "找不到 node 可执行文件；请安装 Node.js，或设置 OC_ALLSEARCH_NODE 指向 node 的绝对路径",
     "node_missing",
   );
 }
@@ -184,7 +184,7 @@ export class Sidecar {
     child.stderr.setEncoding("utf8");
     child.stderr.on("data", (chunk: string) => {
       this.#stderrTail = `${this.#stderrTail}${chunk}`.slice(-1200);
-      if (process.env.OC_SEARCH_VERBOSE === "1") process.stderr.write(chunk);
+      if (process.env.OC_ALLSEARCH_VERBOSE === "1") process.stderr.write(chunk);
     });
 
     child.on("error", (error) => {
@@ -295,7 +295,7 @@ export class Sidecar {
   }
 }
 
-const SHARED_SIDECAR_KEY = Symbol.for("opencode-fine.search.sidecar.v1");
+const SHARED_SIDECAR_KEY = Symbol.for("opencode-allsearch.sidecar.v1");
 const DEFAULT_SIDECAR_IDLE_MS = 5 * 60_000;
 
 export interface SharedSidecar {
@@ -309,7 +309,7 @@ function sidecarStore(): Record<symbol, SharedSidecar | undefined> {
 }
 
 function sidecarIdleMs(): number {
-  const raw = process.env.OC_SEARCH_SIDECAR_IDLE_MS;
+  const raw = process.env.OC_ALLSEARCH_SIDECAR_IDLE_MS;
   if (raw === undefined || raw === "") return DEFAULT_SIDECAR_IDLE_MS;
   const value = Number(raw);
   return Number.isFinite(value) && value >= 0 ? value : DEFAULT_SIDECAR_IDLE_MS;

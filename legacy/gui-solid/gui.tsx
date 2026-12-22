@@ -1,5 +1,5 @@
 /**
- * oc-search GUI 入口。
+ * oc-allsearch GUI 入口。
  *
  * 1. 标题行「全文」按钮 / ⌘⇧G 打开非模态搜索浮层（见 ./overlay）：
  *    fixed 定位、不压黑主界面、选中即预览、Enter 打开会话。

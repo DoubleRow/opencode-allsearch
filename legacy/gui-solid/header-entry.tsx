@@ -12,7 +12,7 @@ import type { Context } from "@opencode/plugin/gui";
 import { searchShortcutLabel } from "./shortcut";
 
 export const HEADER_ENTRY_CSS = `
-.oc-search-entry {
+.oc-allsearch-entry {
   order: -1;
   display: inline-flex;
   align-items: center;
@@ -29,7 +29,7 @@ export function HeaderSearchButton(props: HeaderSearchButtonProps) {
   const hint = () => `全文检索（${searchShortcutLabel(navigator.userAgent)}）`;
 
   return (
-    <span class="oc-search-entry">
+    <span class="oc-allsearch-entry">
       <props.ctx.ui.Tooltip value={hint()}>
         <props.ctx.ui.Button
           variant={props.open() ? "ghost" : "ghost-muted"}

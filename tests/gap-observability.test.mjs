@@ -61,7 +61,7 @@ function withEnv(fn) {
   const env = {
     ...process.env,
     OPENCODE_DB: join(dir, "source.db"),
-    OC_SEARCH_INDEX: join(dir, "index.db"),
+    OC_ALLSEARCH_INDEX: join(dir, "index.db"),
     NO_COLOR: "1",
   };
   try {
@@ -116,7 +116,7 @@ function addPart(db, { messageId, sessionId, ordinal, type, ts = 1000, data }) {
 
 /** 索引里 message.gap 的值（不存在时 -1）。 */
 function gapFlag(env, messageId) {
-  const db = new DatabaseSync(env.OC_SEARCH_INDEX, { readOnly: true });
+  const db = new DatabaseSync(env.OC_ALLSEARCH_INDEX, { readOnly: true });
   try {
     const row = db.prepare("SELECT gap FROM message WHERE message_id = ?").get(messageId);
     return row ? Number(row.gap) : -1;
@@ -229,13 +229,13 @@ test("未知 part 类型 → 标记 unknown-part 并触发格式哨兵警告", (
 
 test("v4 → v5 迁移：补 gap 列并置重建待办，版本号正确", () =>
   withEnv(({ env }) => {
-    const db = openIndex(env.OC_SEARCH_INDEX);
+    const db = openIndex(env.OC_ALLSEARCH_INDEX);
     assert.equal(getMeta(db, "schema_version"), SCHEMA_VERSION);
     setMeta(db, "schema_version", "4");
     setMeta(db, "rebuild_pending", "0");
     db.close();
 
-    const upgraded = openIndex(env.OC_SEARCH_INDEX);
+    const upgraded = openIndex(env.OC_ALLSEARCH_INDEX);
     assert.equal(getMeta(upgraded, "schema_version"), "7");
     assert.equal(getMeta(upgraded, "rebuild_pending"), "1", "缺少 gap 标记需要一次重建补齐");
     const columns = upgraded.prepare("PRAGMA table_info(message)").all();
@@ -275,7 +275,7 @@ test("重建时自增 id 不与旧 id 冲突（新旧会话顺序交错）", () 
 
     // 旧索引：只有 ses_old 的片段，且 id 是 2。重建若先给 ses_new 自增 1、2，
     // 随后插入旧 id=2 会撞 UNIQUE（修复前即失败）。
-    const oldIndex = openIndex(env.OC_SEARCH_INDEX);
+    const oldIndex = openIndex(env.OC_ALLSEARCH_INDEX);
     upsertSession(oldIndex, {
       id: "ses_old",
       title: "旧会话",
@@ -310,7 +310,7 @@ test("重建时自增 id 不与旧 id 冲突（新旧会话顺序交错）", () 
     assert.equal(result.mode, "rebuild");
     assert.equal(result.segments, 3);
 
-    const db = new DatabaseSync(env.OC_SEARCH_INDEX, { readOnly: true });
+    const db = new DatabaseSync(env.OC_ALLSEARCH_INDEX, { readOnly: true });
     const ids = db.prepare("SELECT count(*) c, count(DISTINCT id) d FROM segment").get();
     db.close();
     assert.equal(Number(ids.c), 3);

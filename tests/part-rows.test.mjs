@@ -55,7 +55,7 @@ function withEnv(fn, extra = {}) {
   const env = {
     ...process.env,
     OPENCODE_DB: join(dir, "source.db"),
-    OC_SEARCH_INDEX: join(dir, "index.db"),
+    OC_ALLSEARCH_INDEX: join(dir, "index.db"),
     NO_COLOR: "1",
     ...extra,
   };

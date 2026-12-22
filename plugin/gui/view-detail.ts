@@ -226,7 +226,9 @@ export function renderDetail(
   const hit = selectionHit(selection);
   const inStream =
     state.detailMode === "stream" && state.stream !== null && hit !== undefined;
-  const terms = termsOf(selection?.query ?? "");
+  const terms = selection?.terms?.length
+    ? selection.terms
+    : termsOf(selection?.query ?? "");
   const bodyPad = narrow ? 10 : 14;
 
   const header = ui.row(
@@ -426,6 +428,24 @@ export function renderDetail(
       maxLines: 2,
     }),
     badges,
+    hit.reason
+      ? ui.row({ key: "hit-reason", gap: 6, align: "start", w: "full" }, [
+          ui.text("AI 理由", {
+            key: "hit-reason-label",
+            size: 11,
+            color: "text-faint",
+            noWrap: true,
+          }),
+          ui.text(hit.reason, {
+            key: "hit-reason-text",
+            size: 12,
+            color: "text-weak",
+            wrap: true,
+            grow: 1,
+            shrink: true,
+          }),
+        ])
+      : null,
     renderSummaryBlock(hit.sessionId, summaryEntry, narrow, actions),
     ...renderHitText(hit, selection, terms, state, narrow, actions),
   ]);

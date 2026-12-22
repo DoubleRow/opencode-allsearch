@@ -1,5 +1,5 @@
 /**
- * oc-search RPC 契约。
+ * oc-allsearch RPC 契约。
  *
  * server 的 ./index.ts 实现它；GUI 用 ctx.client.rpc(SearchRpc) 调用。
  * 只用 JSON Schema，运行时零依赖。
@@ -38,9 +38,132 @@ const searchItem = {
   additionalProperties: false,
 } as const;
 
+const smartModelRef = {
+  type: "object",
+  properties: {
+    providerID: { type: "string" },
+    id: { type: "string" },
+    variant: { type: "string" },
+  },
+  required: ["providerID", "id"],
+  additionalProperties: false,
+} as const;
+
+const smartModelUsed = {
+  type: "object",
+  properties: {
+    providerID: { type: "string" },
+    id: { type: "string" },
+    name: { type: "string" },
+    variant: { type: "string" },
+  },
+  required: ["providerID", "id", "name"],
+  additionalProperties: false,
+} as const;
+
+const smartSearchItem = {
+  type: "object",
+  properties: {
+    segmentId: { type: "integer" },
+    sessionId: { type: "string" },
+    messageId: { type: "string" },
+    kind: { type: "string" },
+    ts: { type: "integer" },
+    title: { type: "string" },
+    directory: { type: "string" },
+    snippet: { type: "string" },
+    matchStart: { type: "integer" },
+    matchEnd: { type: "integer" },
+    score: { type: "number" },
+    reason: { type: "string" },
+  },
+  required: [
+    "segmentId",
+    "sessionId",
+    "messageId",
+    "kind",
+    "ts",
+    "title",
+    "directory",
+    "snippet",
+    "matchStart",
+    "matchEnd",
+    "score",
+  ],
+  additionalProperties: false,
+} as const;
+
 export const SearchRpc = Rpc.define({
-  id: "opencode-fine.search",
+  id: "opencode-allsearch",
   methods: {
+    smartSearch: {
+      input: {
+        type: "object",
+        properties: {
+          query: { type: "string" },
+          limit: { type: "integer" },
+          offset: { type: "integer" },
+          includeReasoning: { type: "boolean" },
+          includeTools: { type: "boolean" },
+          snippetLimit: { type: "integer" },
+          model: smartModelRef,
+        },
+        required: ["query"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          mode: { type: "string" },
+          query: { type: "string" },
+          terms: { type: "array", items: { type: "string" } },
+          rewritten: { type: "array", items: { type: "string" } },
+          candidates: { type: "integer" },
+          modelUsed: smartModelUsed,
+          degraded: { type: "boolean" },
+          reason: { type: "string" },
+          items: { type: "array", items: smartSearchItem },
+        },
+        required: [
+          "mode",
+          "query",
+          "terms",
+          "rewritten",
+          "candidates",
+          "modelUsed",
+          "degraded",
+          "reason",
+          "items",
+        ],
+        additionalProperties: false,
+      },
+      errors: {
+        not_ready: {
+          type: "object",
+          properties: { reason: { type: "string" } },
+          required: ["reason"],
+          additionalProperties: false,
+        },
+        index_error: {
+          type: "object",
+          properties: { message: { type: "string" } },
+          required: ["message"],
+          additionalProperties: false,
+        },
+        model_unavailable: {
+          type: "object",
+          properties: { reason: { type: "string" } },
+          required: ["reason"],
+          additionalProperties: false,
+        },
+        llm_failed: {
+          type: "object",
+          properties: { reason: { type: "string" } },
+          required: ["reason"],
+          additionalProperties: false,
+        },
+      },
+    },
     search: {
       input: {
         type: "object",
@@ -340,6 +463,35 @@ export interface SearchOutput {
   terms: string[];
   candidates: number;
   items: SearchOutputItem[];
+}
+
+export interface SmartModelRef {
+  providerID: string;
+  id: string;
+  variant?: string;
+}
+
+export interface SmartModelUsed {
+  providerID: string;
+  id: string;
+  name: string;
+  variant?: string;
+}
+
+export interface SmartSearchItem extends SearchOutputItem {
+  reason?: string;
+}
+
+export interface SmartSearchOutput {
+  mode: string;
+  query: string;
+  terms: string[];
+  rewritten: string[];
+  candidates: number;
+  modelUsed: SmartModelUsed;
+  degraded: boolean;
+  reason: string;
+  items: SmartSearchItem[];
 }
 
 export interface ReadOutput {

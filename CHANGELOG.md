@@ -4,6 +4,84 @@
 新增能力走 MINOR，破坏性变更走 MAJOR。每个正式版本发布时同步更新 `package.json` 与 `plugin/package.json`
 的 `version`，并把「未发布」段落切成带日期的版本标题。条目按 `新增 / 变更 / 修复 / 移除 / 性能 / 文档` 归类。
 
+## 1.4.0 — 2026-12-23
+
+项目更名为 **OpenCode AllSearch**，新增可选的大模型智能模糊搜索，并完成品牌、文档与 npm 包规范化。检索逻辑、索引 schema、片段格式与默认精确搜索路径未变。
+
+### 新增
+
+- **大模型模糊搜索（GUI「智能模糊」模式，默认关闭）**：在搜索浮层筛选行增加独立的
+  `ui.segmented`「精确 / 智能模糊」开关；默认仍走原精确 `search`，RPC/排序/结果不变，
+  TUI/CLI 不受影响。开启后采用两段式「查询理解 → 本地粗召回 → 模型精筛」：
+  - 查询理解：`ctx.experimental.generate.text` 无状态调用，仅发送用户查询与当前日期，
+    要求严格 JSON（`terms` ≤8 个原文短关键词并保留数字/英文原写法、`rewritten` ≤3、可选 `since/until`），超时 15s；
+  - 本地粗召回：`lib/index-db.mjs` 新增 `smartCandidates`（sidecar 方法 `smartCandidates`），
+    多词 OR、兼容 1–2 字短词 FTS 与 trigram FTS、可选时间/类型过滤、默认每会话最多 2 条
+    （候选不足时同会话补齐到 4 条）、0 命中词拆分兜底占最多 4 个候选位、
+    最多 24 条候选、每段正文压缩为 ≤280 字；不新增 schema/索引字段；
+  - 模型精筛：仅发送原始查询与受预算约束的候选片段（总 prompt ≤8000 字符），要求返回
+    候选序号与短理由，最多 20 条，超时 25s；单次查询硬上限 2 次模型调用。
+  - 结果映射回现有 `SearchItem`（新增可选 `reason`），高亮改用 AI 理解关键词而非整句查询；
+    浮层展示「AI 理解」关键词、改写、实际使用模型与降级/空结果原因，详情栏显示「AI 理由」。
+  - 失败语义：查询理解/超时/非法 JSON → `llm_failed` 显式报错；精筛失败/非法 JSON →
+    `degraded=true` 返回本地候选并标注「AI 精筛失败，以下为本地候选」；索引未就绪/损坏 →
+    `not_ready`/`index_error`；合法空结果给出原因。查询理解与完整成功结果使用短 TTL LRU 缓存，
+    不缓存降级结果。
+- **模型选择（官方 API）**：优先级为插件设置固定覆盖 > 当前会话 `Composer.Model()` >
+  服务端 `ctx.model.default()`；只继承 provider/model id，不继承 reasoning 档位；不静默换模型。
+  Settings › Plugins 新增 `ctx.AddSetting` 设置项 + `ui.select`，与浮层模型下拉共用
+  `smart-model` 全局 Store（`plugin/gui/plugin.toml` 新增 `[[stores]]`），`Models.Changed` /
+  `Store.Changed` 刷新；切换模型自动重跑当前查询。
+- RPC 契约新增独立 `smartSearch`（`plugin/rpc.ts` 严格 schema，错误类型
+  `model_unavailable`/`llm_failed`/`not_ready`/`index_error`）；server 编排逻辑拆入纯模块
+  `plugin/smart.ts` 便于单测；`plugin/worker.mjs` 新增 `smartCandidates` 处理并纳入搜索串行队列。
+- 测试新增 `tests/smart-search.test.mjs`、`tests/smart-candidates.test.mjs`、
+  `tests/smart-gui-model.test.mjs`、`tests/smart-server-plugin.test.mjs`，并扩充
+  `tests/gui-runtime.test.mjs` 覆盖精确模式隔离、模型跟随/固定/默认回退、设置与浮层同步、
+  AI 关键词高亮、降级/空结果/错误重试、模式切换丢弃在途旧响应、server RPC 胶水与
+  worker `--serve` 分发；测试总数 135 → **163**。
+
+### 变更
+
+- `plugin/gui/init.ts` / `model.ts` / `types.ts` / `view-overlay.ts` / `view-detail.ts`：
+  增加搜索模式状态、智能搜索 350ms 防抖、序号丢弃过期响应、AI 元信息/错误/空/降级态、
+  模型栏与智能元信息行高度估算；精确模式保持原 120ms 防抖与 35s RPC 超时，`smartSearch` 70s。
+- `lib/index-db.mjs` 新增 `smartCandidates`、候选不足时单会话上限放宽（2→4）、零命中检索词拆分兜底与候选片段截断；`searchSegments` 等精确路径未改动。
+- `AGENTS.md` 红线按任务确认修订：默认离线、仅显式智能模糊可发查询与有限候选给宿主模型；
+  禁止全库上传/本地向量推理/日志密钥泄露，保留原有只读、不改全局配置、不新增运行时依赖红线。
+
+### 文档
+
+- 中英双语 README 覆盖智能模糊使用方式、模型选择、预算/失败语义、检索分层与 RPC 说明；
+  新增 `docs/plan-smart-search.md` 记录架构、预算、探针与验收清单。
+
+### 更名与规范化
+
+- **统一更名为 `allsearch`**：GitHub 仓库 `DoubleRow/opencode-allsearch`、npm/package 名称
+  `opencode-allsearch`、插件 id `opencode-allsearch`、RPC id `opencode-allsearch`、CLI
+  `bin/oc-allsearch`（`.mjs`）、环境变量 `OC_ALLSEARCH_*`、索引目录
+  `~/.local/share/opencode-allsearch/index.db`（旧 `opencode-oc-search` 目录不再使用，可删除并
+  自动重建）。
+- **中英双语规范化文档**：`README.md` 为完整英文主页，`README.zh-CN.md` 为完整中文主页，统一
+  结构（Badges / Demo / Why / Human-first UI / Smart fuzzy search / Features / Install / GUI /
+  TUI / Architecture / CLI / Development / Limitations / Changelog / License），突出以人为本的
+  界面交互与高效率大模型模糊搜索。
+- **npm 发布准备**：根 `package.json` 补齐 `exports`（server / rpc / tui / gui-experimental）、
+  `bin`、`files`（含 `plugin/` 与 `lib/`）、`peerDependencies`、`repository`/`homepage`/`bugs`、
+  `engines`、`publishConfig` 与 `keywords`，支持 `npm pack --dry-run` 与 `opencode plugin add
+  opencode-allsearch@1.4.0` 安装；`package.json` 与 `plugin/package.json` 版本 1.4.0。
+- 依赖保持 1.3.1 对齐结果：`@opencode/{plugin,client,theme}` 2.6.7、`@opentui/*` 0.9.18、
+  `effect` 4.1.0、`solid-js` 1.9.18；插件契约保持 contract 1.22。
+
+### 说明
+
+- 智能模糊所用 API（`ctx.experimental.generate.text`、`ctx.model.default()`、GUI
+  `Composer.Model()`、`Models.List()`、`Store.Value()`、`ctx.AddSetting`、`ui.select`、
+  `ui.segmented`）均在 contract 1.22 内，宿主为 OpenCode v2.6.7。
+- Desktop 真机运行时【待复验】：本次改名同时修改 `plugin/gui/plugin.toml`（id/name/version 与
+  `smart-model` Store），需在 Desktop 重新确认信任并完全退出重启；两段式链路已用 mock/纯逻辑
+  测试验证，真机探针步骤见 `docs/plan-smart-search.md`。
+
 ## 1.3.1 — 2026-12-22
 
 版本维护，无功能变更：对齐 OpenCode 2.6.7。检索逻辑、排序、索引、片段格式与 GUI 行为一律未变。
@@ -27,7 +105,7 @@ SolidJS GUI。检索逻辑、索引、排序、片段格式未变。
 
 ### 新增
 
-- `plugin/gui/plugin.toml`（`id = "opencode-fine-search"`、`contract = "1.22"`、
+- `plugin/gui/plugin.toml`（`id = "opencode-allsearch"`、`contract = "1.22"`、
   `entry = "init.ts"`、`capabilities = ["server-rpc"]`）、`init.ts`（控制器）、`model.ts`
   （纯逻辑）、`types.ts` 与 `view-shared.ts` / `view-overlay.ts` / `view-stream.ts` /
   `view-detail.ts` 渲染模块；`plugin/package.json` 的 `./gui-experimental` 指向
@@ -44,7 +122,7 @@ SolidJS GUI。检索逻辑、索引、排序、片段格式未变。
   `System.CopyText` 复制原文、`Tabs.Open` 打开会话；摘要与原文各有加载/错误/重试态。
 - **只读回放**：`stream` 分页 40 条、加载更早/加载更后、锚点命中、思考默认收起、
   单条 2000 字截断可展开全文（展开后按 120 段分页、超长行每 2000 字分块），返回预览。
-- RPC 通过 `Server.RpcAsync("opencode-fine.search", method, input, { timeout })` 调用并解包
+- RPC 通过 `Server.RpcAsync("opencode-allsearch", method, input, { timeout })` 调用并解包
   `{ output }`（成功）与 `RpcError`（错误，展示到界面，不伪装空结果）；GUI 统一 35 秒
   超时（sidecar 单次上限 30 秒先返回真实超时原因）。
 - 新增 `tests/gui-psychoscript.test.mjs` 9 项（清单/导出约束、筛选与步进、selection、
@@ -149,7 +227,7 @@ SolidJS GUI。检索逻辑、索引、排序、片段格式未变。
 ### 文档
 
 - README 更新版本、安装与开发说明，明确 OpenCode 2.6.x 下 Desktop GUI 暂缺
-  （计划 1.3.0 以 Psychoscript 重写恢复），TUI `/fs` 与 CLI 正常；测试数更新为 118。
+  （计划 1.3.0 以 Psychoscript 重写恢复），TUI `/as` 与 CLI 正常；测试数更新为 118。
 
 ## 1.2.4 — 2026-12-18
 
@@ -163,7 +241,7 @@ SolidJS GUI。检索逻辑、索引、排序、片段格式未变。
   worker 搜索串行排队并跳过尚未开始的已取消请求（已进入 SQLite 的查询无法中断）。
 - **多 location 共用 sidecar**：宿主按项目 location 多次加载插件，原来每个实例各起一个
   `worker.mjs --serve`；现改为进程内引用计数共享同一 worker，最后一个引用释放后空闲
-  5 分钟回收（`OC_SEARCH_SIDECAR_IDLE_MS` 可调）。
+  5 分钟回收（`OC_ALLSEARCH_SIDECAR_IDLE_MS` 可调）。
 - **事件订阅显式传 `types`**：只订阅 `session.execution.succeeded` / `session.idle` /
   `session.created` / `session.deleted`，不再接收全部事件流。
 - 新增 5 项回归测试（后台同步、CLI 兼容、队列取消、共享引用与空闲回收）。
@@ -225,7 +303,7 @@ SolidJS GUI。检索逻辑、索引、排序、片段格式未变。
 ### 文档
 
 - 修正 README 安装写法：本项目未发布到 npm（`npm view` 404），删去错误的
-  `opencode-fine.search@^1.1.2` 区间写法与 #64764 自动更新说明（该机制只对 npm/Git 来源
+  `opencode-allsearch@^1.1.2` 区间写法与 #64764 自动更新说明（该机制只对 npm/Git 来源
   生效），改为本地路径加载 + `git pull` 更新说明。
 
 ## 1.2.0 — 2026-11-30
@@ -315,7 +393,7 @@ SolidJS GUI。检索逻辑、索引、排序、片段格式未变。
 - **三级变更检测（L0/L1/L2/L3）**：源库文件指纹不变即返回；按会话聚合
   `count / max(seq) / max(time_updated)` 筛出变化的会话；只对变化会话逐条比对消息水位；
   只对真正变化的 id 读正文并重切片段。删除只比对变化会话的 id 集合。
-- **双模式写入**：待处理改动 ≥ `2000`（`OC_SEARCH_REBUILD_THRESHOLD` 可覆盖）、索引为空、
+- **双模式写入**：待处理改动 ≥ `2000`（`OC_ALLSEARCH_REBUILD_THRESHOLD` 可覆盖）、索引为空、
   或刚完成 schema 迁移时走重建——写 `<索引>.new`、校验计数、原子 `rename` 换代、`gen + 1`；
   失败则删半成品、保留旧索引。其余情况每批 500 条就地补丁。
 - **`status` 新增字段**：`gen`、`lastSyncMs`、`lastSyncSkipped`、`sourceSig`；`sync` 输出区分
@@ -393,7 +471,7 @@ GUI / TUI 的滚动跟随与回放宽度，以及首尾导航行为统一。
 
 ### 修复
 
-- **CLI `oc-search` 输入校验**：`--limit abc` / `--limit 0` / 选项缺值不再静默回退默认值，
+- **CLI `oc-allsearch` 输入校验**：`--limit abc` / `--limit 0` / 选项缺值不再静默回退默认值，
   统一按用法错误退出（返回码 2），并补了对应测试。
 - **索引就绪状态**：FTS 查询失败只在「查询被 trigram 拒绝」时降级 LIKE，磁盘 I/O、索引损坏改为向上抛错，
   不再伪装成空结果；sidecar 的「索引未就绪」改为结构化 `not_ready { reason }` 返回前端。
@@ -401,7 +479,7 @@ GUI / TUI 的滚动跟随与回放宽度，以及首尾导航行为统一。
   的两份口径，并注明仅凭时间戳/长度判断的局限。
 - **RPC 超时**：单次调用 30s 未响应即终止 sidecar 并在下次调用时重建，避免请求永久悬挂。
 - **GUI / TUI 竞态**：切换命中时立即作废在途的摘要 / 原文 / 展开请求；切换命中后旧全文不再写进新状态；
-  已在本页再次 `/fs <关键词>` 会真正执行新检索，而不是被忽略。
+  已在本页再次 `/as <关键词>` 会真正执行新检索，而不是被忽略。
 - **错误可见性**：复制原文、展开全文失败都会弹出错误提示，不再静默吞掉。
 - **GUI 浮层列表滚动**：`↑↓` 切换结果时按选中行位置滚动列表，上下各留一个行高余量，选中项不再滚出可视区。
 - **GUI 悬停抢选中**：行悬停改用 `onMouseMove`（滚动时行经过静止指针不再触发），自动滚动只服务键盘导航；
@@ -457,7 +535,7 @@ GUI / TUI 的滚动跟随与回放宽度，以及首尾导航行为统一。
   - 「当时在做 / 解决」摘要，来源徽标 `LLM` / `记忆` / `自动`；
   - 整段会话只读回放，分页加载。
 - **TUI 全文检索页**
-  - `<leader>f`、命令面板、`/finesearch`（`/fs`）三通道入口；
+  - `<leader>f`、命令面板、`/allsearch`（`/as`）三通道入口；
   - 占满主内容区的路由页，宽屏两栏、窄屏单栏自适应；
   - 键盘导航、筛选、思考显隐、只读回放分页；
   - `Enter` 在后台标签打开会话，`Esc` 返回原页面。
@@ -481,5 +559,5 @@ GUI / TUI 的滚动跟随与回放宽度，以及首尾导航行为统一。
 
 - 旁路 FTS5 索引、抽取规则、增量同步；
 - RPC `search` / `read` / `status` 与 Node sidecar；
-- CLI `oc-search`；
+- CLI `oc-allsearch`；
 - Desktop 插件骨架与原生搜索正文补丁（后续默认关闭）。

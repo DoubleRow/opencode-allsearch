@@ -108,13 +108,13 @@ window.bottom / session.header / session.location.menu / session.panel.end
 │        │ > 连接池                            Esc   │      │
 │        │ [全部] [回答] [工具] [思考] [提问]          │      │
 │        ├──────────────────────────────────────────┤      │
-│        │ 今天 · opencode-fine.search               │      │
+│        │ 今天 · opencode-allsearch               │      │
 │        │ 08:08 工具输出  OpenCode 搜索 P0 骨架      │      │
 │        │        …max_connections 被打满…            │      │
 │        │ 05:33 回答      方案调研与工程初始化        │      │
 │        ├──────────────────────────────────────────┤      │
 │        │ 预览                                      │      │
-│        │ 大项目  opencode-fine.search · 43 会话     │      │
+│        │ 大项目  opencode-allsearch · 43 会话     │      │
 │        │ 当时在做 …                                │      │
 │        │ 解决    …                                │      │
 │        │ 原文（20 行，可展开）                      │      │

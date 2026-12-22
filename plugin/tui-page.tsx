@@ -54,7 +54,7 @@ import {
 
 export interface FineSearchPageProps {
   readonly context: Context;
-  /** 斜杠命令带过来的初始查询（`/fs 连接池`）。 */
+  /** 斜杠命令带过来的初始查询（`/as 连接池`）。 */
   readonly initialQuery: string;
   /** Esc 返回的目标页面（进入搜索页之前的路由）。 */
   readonly returnTo: Route;
@@ -72,7 +72,7 @@ interface Snapshot {
   showReasoning: boolean;
 }
 
-/** 离开页面后仍保留上次检索现场：从会话回来再按 /fs 能原样继续。 */
+/** 离开页面后仍保留上次检索现场：从会话回来再按 /as 能原样继续。 */
 let snapshot: Snapshot | null = null;
 
 interface PlainRow {
@@ -347,7 +347,7 @@ export function FineSearchPage(props: FineSearchPageProps) {
     previewTimer = setTimeout(() => void loadPreview(hit), DEBOUNCE_MS);
   });
 
-  // 已在本页时再次 /fs <关键词>：路由 data 变了但组件不重挂，这里补一次真正的检索。
+  // 已在本页时再次 /as <关键词>：路由 data 变了但组件不重挂，这里补一次真正的检索。
   createEffect(
     on(
       () => props.initialQuery,
@@ -547,7 +547,7 @@ export function FineSearchPage(props: FineSearchPageProps) {
     priority: 1000,
     commands: [
       {
-        id: "fine.search.up",
+        id: "allsearch.up",
         title: "全文检索：上一条/上滚",
         bind: "up,ctrl+p",
         run: () => {
@@ -559,7 +559,7 @@ export function FineSearchPage(props: FineSearchPageProps) {
         },
       },
       {
-        id: "fine.search.down",
+        id: "allsearch.down",
         title: "全文检索：下一条/下滚",
         bind: "down,ctrl+n",
         run: () => {
@@ -571,7 +571,7 @@ export function FineSearchPage(props: FineSearchPageProps) {
         },
       },
       {
-        id: "fine.search.page.up",
+        id: "allsearch.page.up",
         title: "全文检索：上十条/加载更早",
         bind: "pageup",
         run: () => {
@@ -583,7 +583,7 @@ export function FineSearchPage(props: FineSearchPageProps) {
         },
       },
       {
-        id: "fine.search.page.down",
+        id: "allsearch.page.down",
         title: "全文检索：下十条/加载更后",
         bind: "pagedown",
         run: () => {
@@ -595,31 +595,31 @@ export function FineSearchPage(props: FineSearchPageProps) {
         },
       },
       {
-        id: "fine.search.view",
+        id: "allsearch.view",
         title: "全文检索：摘要/回放切换",
         bind: "tab",
         run: () => cyclePane(),
       },
       {
-        id: "fine.search.expand",
+        id: "allsearch.expand",
         title: "全文检索：展开命中条全文",
         bind: "ctrl+j",
         run: () => void expandAnchor(),
       },
       {
-        id: "fine.search.thinking",
+        id: "allsearch.thinking",
         title: "全文检索：思考显隐",
         bind: "ctrl+t",
         run: () => setShowReasoning((on) => !on),
       },
       {
-        id: "fine.search.filter",
+        id: "allsearch.filter",
         title: "全文检索：切换筛选",
         bind: "ctrl+o,ctrl+0",
         run: () => cycleFilter(),
       },
       {
-        id: "fine.search.clear",
+        id: "allsearch.clear",
         title: "全文检索：清空查询",
         bind: "ctrl+u",
         run: () => {
@@ -628,30 +628,30 @@ export function FineSearchPage(props: FineSearchPageProps) {
         },
       },
       {
-        id: "fine.search.open-session",
+        id: "allsearch.open-session",
         title: "全文检索：打开会话",
         bind: "return",
         run: () => openSession(),
       },
       {
-        id: "fine.search.close",
+        id: "allsearch.close",
         title: "全文检索：返回",
         bind: "escape",
         run: () => leavePage(),
       },
     ],
     bindings: [
-      "fine.search.up",
-      "fine.search.down",
-      "fine.search.page.up",
-      "fine.search.page.down",
-      "fine.search.view",
-      "fine.search.expand",
-      "fine.search.thinking",
-      "fine.search.filter",
-      "fine.search.clear",
-      "fine.search.open-session",
-      "fine.search.close",
+      "allsearch.up",
+      "allsearch.down",
+      "allsearch.page.up",
+      "allsearch.page.down",
+      "allsearch.view",
+      "allsearch.expand",
+      "allsearch.thinking",
+      "allsearch.filter",
+      "allsearch.clear",
+      "allsearch.open-session",
+      "allsearch.close",
     ],
   }));
 

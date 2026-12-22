@@ -3,7 +3,7 @@
  *
  * 官方搜索没有插件注入点，所以在 sidecar client 的 `session.list` 上做一层
  * 仅在 `search` 非空时生效的包装：
- * - 先调用 oc-search RPC 取正文命中；
+ * - 先调用 oc-allsearch RPC 取正文命中；
  * - 再用真实的 SessionInfo 克隆出带片段标题的结果；
  * - 选中后仍按真实会话 ID 打开，不写任何会话数据。
  */
@@ -12,7 +12,7 @@ import type { OpenCodeClient } from "@opencode/client";
 
 import { SearchRpc, type SearchOutput, type SearchOutputItem } from "./rpc.ts";
 
-const PATCH_MARK = Symbol.for("opencode-fine.search.content-search");
+const PATCH_MARK = Symbol.for("opencode-allsearch.content-search");
 
 export interface ContentSearchOptions {
   /** 最多追加多少个会话（默认 50）。 */
@@ -101,7 +101,7 @@ export function installContentSearch(
           } catch (error) {
             // 单个会话取不到时跳过，不影响其它命中；但原因要留痕。
             console.warn(
-              `[opencode-fine.search] 会话 ${id} 信息获取失败: ${error instanceof Error ? error.message : String(error)}`,
+              `[opencode-allsearch] 会话 ${id} 信息获取失败: ${error instanceof Error ? error.message : String(error)}`,
             );
           }
         }),
@@ -134,7 +134,7 @@ export function installContentSearch(
         (error instanceof Error && error.name === "AbortError") ||
         (error instanceof Error && error.message.includes("AbortError"));
       if (!aborted) {
-        console.warn(`[opencode-fine.search] 正文搜索回退标题搜索: ${error instanceof Error ? error.message : String(error)}`);
+        console.warn(`[opencode-allsearch] 正文搜索回退标题搜索: ${error instanceof Error ? error.message : String(error)}`);
       }
       return originalList(input, requestOptions);
     }

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * oc-search — 只读检索 OpenCode 本地会话库
+ * oc-allsearch — 只读检索 OpenCode 本地会话库
  *
  * 直接读取 ~/.local/share/opencode/opencode.db（SQLite，只读模式），
  * 在 session_message.data 的 JSON 文本里做关键词匹配，输出带上下文的片段。
@@ -16,7 +16,7 @@ const DB_PATH =
   process.env.OPENCODE_DB || join(homedir(), ".local/share/opencode", "opencode.db");
 
 const USAGE = `用法:
-  oc-search <关键词...> [选项]
+  oc-allsearch <关键词...> [选项]
 
 选项:
   --any               多个关键词取「或」（默认「且」）
@@ -33,11 +33,11 @@ const USAGE = `用法:
   -h, --help          显示本帮助
 
 示例:
-  oc-search 向量化
-  oc-search 向量化 webui --any --limit 5
-  oc-search embedding --since 2026-10-20
-  oc-search 随机森林 --dir 考研
-  oc-search --list
+  oc-allsearch 向量化
+  oc-allsearch 向量化 webui --any --limit 5
+  oc-allsearch embedding --since 2026-10-20
+  oc-allsearch 随机森林 --dir 考研
+  oc-allsearch --list
 `;
 
 // ---------- 参数解析 ----------
