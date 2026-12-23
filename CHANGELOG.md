@@ -10,21 +10,23 @@
 
 - **大模型模糊搜索（GUI「智能模糊」模式，默认关闭）**：在搜索浮层筛选行增加独立的
   `ui.segmented`「精确 / 智能模糊」开关；默认仍走原精确 `search`，RPC/排序/结果不变，
-  TUI/CLI 不受影响。开启后采用两段式「查询理解 → 本地粗召回 → 模型精筛」：
-  - 查询理解：`ctx.experimental.generate.text` 无状态调用，仅发送用户查询与当前日期，
-    要求严格 JSON（`terms` ≤8 个原文短关键词并保留数字/英文原写法、`rewritten` ≤3、可选 `since/until`），超时 15s；
-  - 本地粗召回：`lib/index-db.mjs` 新增 `smartCandidates`（sidecar 方法 `smartCandidates`），
-    多词 OR、兼容 1–2 字短词 FTS 与 trigram FTS、可选时间/类型过滤、默认每会话最多 2 条
-    （候选不足时同会话补齐到 4 条）、0 命中词拆分兜底占最多 4 个候选位、
-    最多 24 条候选、每段正文压缩为 ≤280 字；不新增 schema/索引字段；
-  - 模型精筛：仅发送原始查询与受预算约束的候选片段（总 prompt ≤8000 字符），要求返回
-    候选序号与短理由，最多 20 条，超时 25s；单次查询硬上限 2 次模型调用。
-  - 结果映射回现有 `SearchItem`（新增可选 `reason`），高亮改用 AI 理解关键词而非整句查询；
-    浮层展示「AI 理解」关键词、改写、实际使用模型与降级/空结果原因，详情栏显示「AI 理由」。
-  - 失败语义：查询理解/超时/非法 JSON → `llm_failed` 显式报错；精筛失败/非法 JSON →
-    `degraded=true` 返回本地候选并标注「AI 精筛失败，以下为本地候选」；索引未就绪/损坏 →
-    `not_ready`/`index_error`；合法空结果给出原因。查询理解与完整成功结果使用短 TTL LRU 缓存，
-    不缓存降级结果。
+  TUI/CLI 不受影响。开启后采用两次调用「本地确定性拆词 → 本地宽召回 → 模型粗筛/补搜 →
+  本地扩段 → 模型精筛」：
+  - 本地拆词：`plugin/smart.ts` 从自然语言查询提取英文/代码标识、数字与中文分词，过滤虚词去重，
+    最多 16 词（前 8 个主词 lane 权重 1，其余备选 lane 权重 0.75），不调用模型；`rewritten` 恒为空数组。
+  - 本地宽召回：`lib/index-db.mjs` 的 `smartCandidates` 支持主词/备选词多 lane 查询，
+    按 lane 权重 × 词 IDF × 词内 RRF 融合；每会话默认 2 条（不足放宽到 4 条）、0 命中词拆分兜底、
+    最多 64 条候选（每段 ≤200 字），可选类型过滤；不新增 schema/索引字段。
+  - 粗筛/补搜/扩段/精筛：候选 >16 时模型粗筛只回候选编号数组 `ids` + 最多 4 个补搜短词 `missing`
+    （prompt ≤22,000 字符，超时 35s；候选前缀压缩为序号/类型/时间/短标题，不带会话与片段 id），
+    本地可补搜最多 8 条并扩为 ≤16 条 × ≤900 字正文（`smartExpand`）；模型精筛返回最多 20 条与
+    ≤24 字短理由（prompt ≤18,000 字符，超时 25s）；单查询累计 prompt ≤45,000 字符、最多 2 次模型调用，
+    候选 ≤16 时跳过粗筛只做 1 次精筛。
+  - 结果映射回现有 `SearchItem`（新增可选 `reason`），高亮改用本地检索词而非整句查询；
+    浮层展示「检索词」、实际使用模型与降级/空结果原因，详情栏显示「AI 理由」。
+  - 失败语义：粗筛/补搜/扩段/精筛失败、超时或非法 JSON → `degraded=true` 返回本地候选并明确标注；
+    模型不可用 → `model_unavailable`；索引未就绪/损坏 → `not_ready`/`index_error`；合法空结果给出原因。
+    完整且未降级结果使用短 TTL LRU 缓存（5 分钟），不缓存降级结果。
 - **模型选择（官方 API）**：优先级为插件设置固定覆盖 > 当前会话 `Composer.Model()` >
   服务端 `ctx.model.default()`；只继承 provider/model id，不继承 reasoning 档位；不静默换模型。
   Settings › Plugins 新增 `ctx.AddSetting` 设置项 + `ui.select`，与浮层模型下拉共用
@@ -36,15 +38,17 @@
 - 测试新增 `tests/smart-search.test.mjs`、`tests/smart-candidates.test.mjs`、
   `tests/smart-gui-model.test.mjs`、`tests/smart-server-plugin.test.mjs`，并扩充
   `tests/gui-runtime.test.mjs` 覆盖精确模式隔离、模型跟随/固定/默认回退、设置与浮层同步、
-  AI 关键词高亮、降级/空结果/错误重试、模式切换丢弃在途旧响应、server RPC 胶水与
-  worker `--serve` 分发；测试总数 135 → **163**。
+  检索词高亮、降级/空结果/错误重试、模式切换丢弃在途旧响应、server RPC 胶水与
+  worker `--serve` 分发、多 lane 融合/长文扩段、GUI 手动 Enter/搜索按钮提交；测试总数 135 → **167**。
 
 ### 变更
 
 - `plugin/gui/init.ts` / `model.ts` / `types.ts` / `view-overlay.ts` / `view-detail.ts`：
-  增加搜索模式状态、智能搜索 350ms 防抖、序号丢弃过期响应、AI 元信息/错误/空/降级态、
-  模型栏与智能元信息行高度估算；精确模式保持原 120ms 防抖与 35s RPC 超时，`smartSearch` 70s。
-- `lib/index-db.mjs` 新增 `smartCandidates`、候选不足时单会话上限放宽（2→4）、零命中检索词拆分兜底与候选片段截断；`searchSegments` 等精确路径未改动。
+  增加搜索模式状态、智能模式手动提交（按 Enter 或点击「搜索」按钮，输入停顿不再自动发请求）、
+  序号丢弃过期响应、AI 元信息/错误/空/降级态、模型栏与智能元信息行高度估算；精确模式保持原 120ms 防抖
+  与 35s RPC 超时，`smartSearch` 130s。
+- `lib/index-db.mjs` 新增/增强 `smartCandidates`（多 lane RRF + IDF、每会话上限放宽 2→4、零命中词拆分兜底、
+  64 条宽召回/200 字短片段）与 `expandSmartCandidates`（多命中窗口 ≤900 字）；`searchSegments` 等精确路径未改动。
 - `AGENTS.md` 红线按任务确认修订：默认离线、仅显式智能模糊可发查询与有限候选给宿主模型；
   禁止全库上传/本地向量推理/日志密钥泄露，保留原有只读、不改全局配置、不新增运行时依赖红线。
 
@@ -62,7 +66,7 @@
   `pnpm install --offline` 报 `@opencode/ai@2.6.7` 无匹配版本（npmmirror 最新公开版为 2.6.6），
   已回退版本声明，门禁在 2.6.6 类型与 lockfile 上通过。
 - Desktop 真机运行时【未验】：修改 `plugin/gui/*` 与新增 `[[stores]]` 后需在 Desktop 重新确认
-  信任并完全退出重启；两段式链路已用 mock/纯逻辑测试验证，真机探针步骤见
+  信任并完全退出重启；两次调用链路已用 mock/纯逻辑测试验证，真机探针步骤见
   `docs/plan-smart-search.md`。
 
 ## 1.3.0 — 2026-12-21

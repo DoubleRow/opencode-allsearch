@@ -1680,15 +1680,29 @@ test("GUI：智能模糊开关、模型跟随/固定/默认回退、AI 关键词
   assert.equal(env.rpcCalls.filter((call) => call.method === "smartSearch").length, 0);
   assert.equal(env.rpcCalls.find((call) => call.method === "search").input.model, undefined);
 
-  // 切到智能模糊：立即用当前查询重跑，模型跟随当前会话 composer（不继承 variant）。
+  // 切到智能模糊：不自动发模型请求；必须按 Enter 或点击「搜索」才提交。
   findOne(
     env.renderOverlay(),
     (node) => node.type === "segmented" && node.props.key === "mode-seg",
   ).props.onChange({ value: "smart" });
   await wait(20);
+  assert.equal(env.rpcCalls.filter((call) => call.method === "smartSearch").length, 0);
+  overlay = env.renderOverlay();
+  assert.equal(
+    findOne(overlay, (node) => node.type === "field").props.placeholder,
+    "用一句话描述你要找的内容，按 Enter 或点「搜索」…",
+  );
+  assert.ok(
+    findOne(overlay, (node) => node.type === "button" && node.props.key === "smart-search-button"),
+  );
+  assert.match(collectText(overlay), /按 Enter 或点击「搜索」按钮开始智能检索/);
+
+  // 输入框回车提交当前查询；模型跟随当前会话 composer（不继承 variant）。
+  findOne(overlay, (node) => node.type === "field").props.onSubmit({ kind: "submit" });
+  await wait(20);
   const firstSmart = env.rpcCalls.filter((call) => call.method === "smartSearch");
   assert.equal(firstSmart.length, 1);
-  assert.equal(firstSmart[0].options?.timeout, 70);
+  assert.equal(firstSmart[0].options?.timeout, 130);
   assert.equal(firstSmart[0].input.query, "连接池");
   assert.equal(firstSmart[0].input.limit, 20);
   assert.equal(firstSmart[0].input.includeReasoning, true);
@@ -1700,14 +1714,14 @@ test("GUI：智能模糊开关、模型跟随/固定/默认回退、AI 关键词
   });
   assert.equal("variant" in firstSmart[0].input.model, false);
 
-  await wait(160);
+  await wait(150);
   overlay = env.renderOverlay();
   assert.equal(
     findOne(overlay, (node) => node.type === "field").props.placeholder,
-    "用一句话描述你要找的内容…",
+    "用一句话描述你要找的内容，按 Enter 或点「搜索」…",
   );
   const metaText = collectText(overlay);
-  assert.match(metaText, /AI 理解：索引重建 · 后台同步/);
+  assert.match(metaText, /检索词：索引重建 · 后台同步/);
   assert.match(metaText, /模型：DeepSeek V4\.1 Flash · OpenCode Go/);
   assert.match(metaText, /改写：索引重建很慢 解决/);
   const modelSelect = findOne(
@@ -1726,7 +1740,7 @@ test("GUI：智能模糊开关、模型跟随/固定/默认回退、AI 关键词
     ),
   );
 
-  // 详情原文高亮 AI 理解词，而不是整句自然语言查询。
+  // 详情原文高亮智能检索词，而不是整句自然语言查询。
   const detail = env.renderDetail("ses_a");
   const detailText = collectText(detail).replace(/\n/g, "");
   assert.match(detailText, /后台同步超时已修复/);
@@ -1794,7 +1808,7 @@ test("GUI：智能模糊开关、模型跟随/固定/默认回退、AI 关键词
     { providerID: "opencode-go", id: "deepseek-v4.1-flash" },
   );
 
-  // 切换当前会话模型后，下一次查询自动跟随新模型；搜索防抖 350ms。
+  // 切换当前会话模型后，下一次查询跟随新模型；智能模式输入停顿不会自动发请求。
   env.setComposerModel({
     providerId: "deepseek",
     modelId: "deepseek-flash",
@@ -1803,12 +1817,15 @@ test("GUI：智能模糊开关、模型跟随/固定/默认回退、AI 关键词
   });
   const countBeforeTyping = env.rpcCalls.filter((call) => call.method === "smartSearch").length;
   env.editor.__setText("上次索引重建的问题");
-  await wait(250);
+  await wait(420);
   assert.equal(
     env.rpcCalls.filter((call) => call.method === "smartSearch").length,
     countBeforeTyping,
   );
-  await wait(180);
+  findOne(env.renderOverlay(), (node) => node.type === "field").props.onSubmit({
+    kind: "submit",
+  });
+  await wait(20);
   const followed = env.rpcCalls.filter((call) => call.method === "smartSearch");
   assert.equal(followed.length, countBeforeTyping + 1);
   assert.equal(followed.at(-1).input.query, "上次索引重建的问题");
@@ -1818,10 +1835,17 @@ test("GUI：智能模糊开关、模型跟随/固定/默认回退、AI 关键词
   });
   assert.equal("variant" in followed.at(-1).input.model, false);
 
-  // 没有当前 composer 模型且无固定覆盖：不传 model，由服务端回退宿主默认模型。
+  // 没有当前 composer 模型且无固定覆盖：不传 model，由服务端回退宿主默认模型；
+  // 也可以用「搜索」按钮显式提交。
   env.setComposerModel(null);
   env.editor.__setText("没有当前模型时");
-  await wait(400);
+  await wait(420);
+  const beforeButton = env.rpcCalls.filter((call) => call.method === "smartSearch").length;
+  assert.equal(beforeButton, followed.length);
+  findOne(
+    env.renderOverlay(),
+    (node) => node.type === "button" && node.props.key === "smart-search-button",
+  ).props.onPress({ kind: "press" });
   await wait(20);
   const noModelCall = env.rpcCalls.filter((call) => call.method === "smartSearch").at(-1);
   assert.equal(noModelCall.input.query, "没有当前模型时");
@@ -1970,29 +1994,36 @@ test("GUI：智能模糊降级/空结果/错误重试与切回精确模式丢弃
   await wait(20);
   assert.equal(smartCalls, 0);
 
-  // 智能模式防抖 350ms。
+  const submitSmart = async () => {
+    findOne(env.renderOverlay(), (node) => node.type === "field").props.onSubmit({
+      kind: "submit",
+    });
+    await wait(20);
+  };
+
+  // 智能模式输入停顿不自动发请求；回车/搜索按钮才触发。
   env.editor.__setText("索引重建怎么解决");
-  await wait(250);
+  await wait(420);
   assert.equal(smartCalls, 0);
-  await wait(140);
+  await submitSmart();
   assert.equal(smartCalls, 1);
-  await wait(150);
   let overlay = env.renderOverlay();
   let text = collectText(overlay);
-  assert.match(text, /AI 理解：索引重建 · 后台任务/);
+  assert.match(text, /检索词：索引重建 · 后台任务/);
   assert.match(text, /AI 精筛失败，以下为本地候选：精筛超时/);
   let list = findOne(overlay, (node) => node.type === "virtualList");
   assert.ok(list);
   assert.equal(list.props.count, 2);
 
-  // 空结果：显示 AI 理解与明确原因，不显示虚假列表。
+  // 空结果：显示检索词与明确原因，不显示虚假列表。
   smartMode = "empty";
   env.editor.__setText("不存在的词");
   await wait(420);
-  await wait(20);
+  assert.equal(smartCalls, 1);
+  await submitSmart();
   overlay = env.renderOverlay();
   text = collectText(overlay);
-  assert.match(text, /AI 理解：不存在的词/);
+  assert.match(text, /检索词：不存在的词/);
   assert.match(text, /本地索引没有命中这些关键词/);
   assert.equal(findOne(overlay, (node) => node.type === "virtualList"), undefined);
 
@@ -2000,7 +2031,8 @@ test("GUI：智能模糊降级/空结果/错误重试与切回精确模式丢弃
   smartMode = "error";
   env.editor.__setText("坏模型");
   await wait(420);
-  await wait(20);
+  assert.equal(smartCalls, 2);
+  await submitSmart();
   overlay = env.renderOverlay();
   assert.match(collectText(overlay), /智能搜索失败：模型不可用：provider 未连接/);
   const retry = findOne(
@@ -2021,7 +2053,7 @@ test("GUI：智能模糊降级/空结果/错误重试与切回精确模式丢弃
   ).props.onPress({ kind: "press" });
   await wait(20);
   text = collectText(env.renderOverlay());
-  assert.match(text, /AI 理解：新关键词/);
+  assert.match(text, /检索词：新关键词/);
   assert.match(text, /模型：DeepSeek Flash · DeepSeek/);
   list = findOne(env.renderOverlay(), (node) => node.type === "virtualList");
   assert.ok(list);
@@ -2030,8 +2062,9 @@ test("GUI：智能模糊降级/空结果/错误重试与切回精确模式丢弃
   // 在途智能请求：切回精确模式后旧响应到达必须被丢弃。
   smartMode = "slow";
   env.editor.__setText("慢问题");
-  await wait(400);
-  await wait(20);
+  await wait(420);
+  assert.ok(!pendingSlow);
+  await submitSmart();
   assert.ok(pendingSlow);
   findOne(
     env.renderOverlay(),
@@ -2060,7 +2093,7 @@ test("GUI：智能模糊降级/空结果/错误重试与切回精确模式丢弃
   });
   await wait(30);
   const afterStale = env.renderOverlay();
-  assert.doesNotMatch(collectText(afterStale), /AI 理解：旧智能词/);
+  assert.doesNotMatch(collectText(afterStale), /检索词：旧智能词/);
   exactList = findOne(afterStale, (node) => node.type === "virtualList");
   assert.ok(exactList);
   assert.match(collectText(exactList.props.renderRow(0)), /精确模式命中/);

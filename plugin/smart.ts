@@ -1,5 +1,5 @@
 /**
- * 大模型模糊搜索的纯逻辑：输入归一化、提示词预算、计划/精筛 JSON 校验。
+ * 大模型模糊搜索的纯逻辑：输入归一化、提示词预算、计划/粗筛/精筛 JSON 校验与编排。
  *
  * 不依赖宿主 API，node:test 可直接做类型剥离后引用。
  * 这里不调用模型，也不读取索引；模型调用与 sidecar 编排在 server 插件里。
@@ -7,39 +7,65 @@
 
 import type { SmartModelRef, SmartModelUsed, SmartSearchOutput } from "./rpc.js";
 
-/** 查询理解阶段最多生成的关键词数。 */
-export const SMART_PLAN_MAX_TERMS = 8;
-/** 查询理解阶段最多生成的改写查询数。 */
-export const SMART_PLAN_MAX_REWRITES = 3;
-/** 本地粗召回送精筛的候选条数上限（默认每会话两条，候选不足时放宽补位）。 */
-export const SMART_CANDIDATE_LIMIT = 24;
+/** 本地拆词上限：主 lane 8 词 + 备选 lane 最多 8 词（不再调用模型做计划）。 */
+export const SMART_LOCAL_MAX_TERMS = 16;
+export const SMART_LOCAL_PRIMARY_TERMS = 8;
+export const SMART_LOCAL_SECONDARY_WEIGHT = 0.75;
+
+/** 宽召回候选上限（粗筛阶段只看 ≤200 字短片段）。 */
+export const SMART_CANDIDATE_LIMIT = 64;
 export const SMART_MAX_PER_SESSION = 2;
-/** 候选不足时同会话最多补齐的条数（仍受 24 条候选总上限约束）。 */
+/** 候选不足时同会话最多补齐的条数（仍受 64 条候选总上限约束）。 */
 export const SMART_MAX_PER_SESSION_OVERFLOW = 4;
-/** 单个候选片段送模型时的字符上限。 */
-export const SMART_CANDIDATE_CHARS = 280;
-/** 精筛返回的结果条数上限。 */
+/** 粗筛阶段单条候选的字数上限。 */
+export const SMART_CANDIDATE_CHARS = 200;
+/** 精读阶段候选条数与单段字数上限。 */
+export const SMART_DETAIL_CANDIDATE_LIMIT = 16;
+export const SMART_DETAIL_CANDIDATE_CHARS = 900;
+/** 粗筛最多选出的候选数、补搜词数、补搜补充候选数。 */
+export const SMART_COARSE_MAX_PICKS = 16;
+export const SMART_COARSE_MAX_MISSING_TERMS = 4;
+export const SMART_FOLLOWUP_CANDIDATE_LIMIT = 8;
+/** 精筛最终返回的结果条数上限。 */
 export const SMART_MAX_RESULTS = 20;
-/** 精筛提示词总字符预算（含指令与候选片段）。 */
-export const SMART_RERANK_PROMPT_BUDGET = 8000;
-/** 查询理解提示词里模型输出文本的保护上限。 */
+
+/** 分阶段提示词字符预算（含指令与候选片段）。 */
+export const SMART_COARSE_PROMPT_BUDGET = 22_000;
+export const SMART_FINE_PROMPT_BUDGET = 18_000;
+/** 单次查询所有模型 prompt 的累计字符上限。 */
+export const SMART_TOTAL_PROMPT_BUDGET = 45_000;
+/** 兼容旧测试/导入名：精筛 prompt 预算。 */
+export const SMART_RERANK_PROMPT_BUDGET = SMART_FINE_PROMPT_BUDGET;
+/** 模型输出文本的保护上限。 */
 export const SMART_LLM_TEXT_MAX_CHARS = 60_000;
 
 /** 单次模型调用的默认超时（毫秒）。 */
-export const SMART_PLAN_TIMEOUT_MS = 15_000;
-export const SMART_RERANK_TIMEOUT_MS = 25_000;
+export const SMART_COARSE_TIMEOUT_MS = 35_000;
+export const SMART_FINE_TIMEOUT_MS = 25_000;
+/** 兼容旧导入名。 */
+export const SMART_RERANK_TIMEOUT_MS = SMART_FINE_TIMEOUT_MS;
+
+export interface SmartSearchLane {
+  terms: string[];
+  weight: number;
+}
 
 export interface SmartPlan {
+  /** 本地拆出的检索词（最多 16 个，同时用于界面高亮）。 */
   terms: string[];
-  rewritten: string[];
-  since?: number;
-  until?: number;
+  /** 多路检索 lane：前 8 个主词权重 1，其余备选词降权 0.75。 */
+  lanes: SmartSearchLane[];
 }
 
 export interface SmartRerankPick {
   /** 1-based 候选序号。 */
   index: number;
   reason: string;
+}
+
+export interface SmartCoarseResult {
+  picks: SmartRerankPick[];
+  missing: string[];
 }
 
 export type SmartErrorCode =
@@ -82,9 +108,21 @@ export interface SmartSearchDeps {
     params: NormalizedSmartInput,
     signal?: AbortSignal,
   ): Promise<SmartCandidateResult>;
-  planCache: SmartCache<SmartPlan>;
+  /** 可选：按粗筛缺失词做本地补搜；不提供时跳过该步。 */
+  fetchFollowup?(
+    plan: SmartPlan,
+    missingTerms: string[],
+    params: NormalizedSmartInput,
+    signal?: AbortSignal,
+  ): Promise<SmartCandidateResult>;
+  /** 可选：把入选候选扩为核心片段（≤900 字）；不提供时沿用短片段。 */
+  expandCandidates?(
+    candidates: SmartCandidate[],
+    plan: SmartPlan,
+    params: NormalizedSmartInput,
+    signal?: AbortSignal,
+  ): Promise<SmartCandidateResult>;
   resultCache: SmartCache<SmartSearchOutput>;
-  now?: () => Date;
 }
 
 export interface SmartCandidate {
@@ -153,7 +191,7 @@ function collapse(text: unknown, maxChars: number): string {
 }
 
 /** 清洗模型给出的关键词：去空、去重、限长、限量。 */
-export function sanitizeTerms(input: unknown, maxTerms = SMART_PLAN_MAX_TERMS): string[] {
+export function sanitizeTerms(input: unknown, maxTerms = 8): string[] {
   if (!Array.isArray(input)) return [];
   const seen = new Set<string>();
   const terms: string[] = [];
@@ -170,26 +208,158 @@ export function sanitizeTerms(input: unknown, maxTerms = SMART_PLAN_MAX_TERMS): 
   return terms;
 }
 
-function parseDateValue(value: unknown, endOfDay: boolean): number | undefined {
-  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
-    return Math.trunc(value);
+type TextSegmenter = {
+  segment(input: string): Iterable<{ segment: string; isWordLike?: boolean }>;
+};
+type SegmenterCtor = new (
+  locale: string,
+  options: { granularity: "word" },
+) => TextSegmenter;
+
+let zhWordSegmenter: TextSegmenter | null | undefined;
+
+function segmenterWords(text: string): string[] {
+  try {
+    if (zhWordSegmenter === undefined) {
+      const ctor = (Intl as unknown as { Segmenter?: SegmenterCtor }).Segmenter;
+      zhWordSegmenter = ctor ? new ctor("zh", { granularity: "word" }) : null;
+    }
+    if (!zhWordSegmenter) return [];
+    const words: string[] = [];
+    for (const part of zhWordSegmenter.segment(text)) {
+      if (!part.isWordLike) continue;
+      const word = part.segment.trim();
+      if (word) words.push(word);
+    }
+    return words;
+  } catch {
+    return [];
   }
-  if (typeof value !== "string") return undefined;
-  const text = value.trim();
-  if (!text || text.toLowerCase() === "null" || text === "无") return undefined;
-  const day = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
-  if (day) {
-    const year = Number(day[1]);
-    const month = Number(day[2]);
-    const date = Number(day[3]);
-    if (month < 1 || month > 12 || date < 1 || date > 31) return undefined;
-    const ms = endOfDay
-      ? new Date(year, month - 1, date, 23, 59, 59, 999).getTime()
-      : new Date(year, month - 1, date, 0, 0, 0, 0).getTime();
-    return Number.isFinite(ms) ? ms : undefined;
+}
+
+/** 本地拆词停用词：只去掉高频虚词/问法词，避免把自然语言整句当检索词。 */
+const LOCAL_QUERY_STOPWORDS = new Set([
+  "需要",
+  "可以",
+  "因为",
+  "所以",
+  "这个",
+  "那个",
+  "这些",
+  "那些",
+  "如何",
+  "怎么",
+  "什么",
+  "为什么",
+  "是否",
+  "一个",
+  "一种",
+  "一份",
+  "没有",
+  "已经",
+  "通过",
+  "使用",
+  "用于",
+  "进行",
+  "以及",
+  "或者",
+  "但是",
+  "如果",
+  "就是",
+  "可能",
+  "应该",
+  "其中",
+  "这样",
+  "那样",
+  "时候",
+  "之前",
+  "之后",
+  "里面",
+  "这里",
+  "那里",
+  "回答",
+  "问题",
+  "片段",
+  "原文",
+  "检索",
+  "关键词",
+  "查询",
+  "可能包含",
+  "上次",
+  "这次",
+  "后来",
+  "并且",
+  "大概",
+  "大约",
+  "一些",
+  "一起",
+  "有没有",
+  "提到",
+  "提到过",
+  "哪里",
+  "哪些",
+  "哪个",
+  "哪",
+  "哪儿",
+  "谁",
+  "吗",
+  "呢",
+  "吧",
+  "啊",
+  "多少",
+]);
+
+/**
+ * 从用户自然语言查询里本地拆检索词（确定性，不调用模型）：
+ * 英文/代码标识、数字、中文分词，过滤虚词并去重；优先主词，最多 16 个。
+ */
+export function extractLocalQueryTerms(query: string): string[] {
+  const text = collapse(query, 1000);
+  if (!text) return [];
+  const terms: string[] = [];
+  const seen = new Set<string>();
+  const add = (raw: string): void => {
+    const term = collapse(raw, 24).trim();
+    if (!term || LOCAL_QUERY_STOPWORDS.has(term)) return;
+    const chars = Array.from(term);
+    if (chars.length < 2 && !/[A-Za-z0-9]/.test(term)) return;
+    const key = term.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    terms.push(term);
+  };
+  const asciiTokens: string[] = [];
+  for (const match of text.matchAll(/[A-Za-z][A-Za-z0-9_.+:#/-]*/g)) {
+    add(match[0]);
+    asciiTokens.push(match[0].toLowerCase());
   }
-  const parsed = Date.parse(text);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+  for (const word of segmenterWords(text)) {
+    // 英文/命令/路径已整体收词时，跳过分词器拆出的子词（如 Ctrl+F → Ctrl / F）。
+    const key = word.toLowerCase();
+    if (asciiTokens.some((token) => token !== key && token.includes(key))) continue;
+    add(word);
+  }
+  if (!terms.length) {
+    for (const match of text.matchAll(/[\u3400-\u9fff]{2,8}/g)) add(match[0]);
+  }
+  if (!terms.length) {
+    const fallback = Array.from(text).slice(0, 8).join("").trim();
+    if (fallback) terms.push(fallback);
+  }
+  return terms.slice(0, SMART_LOCAL_MAX_TERMS);
+}
+
+/** 本地拆词生成检索计划：前 8 个词为主 lane，其余降权 0.75 作为补充 lane。 */
+export function buildLocalPlan(query: string): SmartPlan {
+  const terms = extractLocalQueryTerms(query);
+  const primary = terms.slice(0, SMART_LOCAL_PRIMARY_TERMS);
+  const secondary = terms.slice(SMART_LOCAL_PRIMARY_TERMS);
+  const lanes: SmartSearchLane[] = [];
+  if (primary.length) lanes.push({ terms: primary, weight: 1 });
+  if (secondary.length) {
+    lanes.push({ terms: secondary, weight: SMART_LOCAL_SECONDARY_WEIGHT });
+  }
+  return { terms, lanes };
 }
 
 /** 从模型输出文本里提取 JSON（允许代码块围栏或前后少量说明文字）。 */
@@ -225,98 +395,168 @@ export function extractJsonFromModelText(text: string): unknown {
   throw new Error("模型返回不是合法 JSON");
 }
 
-/** 解析查询理解输出；关键词为空或格式不合法时抛错（交给上层显式报错）。 */
-export function parsePlanResponse(text: string): SmartPlan {
-  const value = extractJsonFromModelText(text);
-  let record: Record<string, unknown>;
-  if (Array.isArray(value)) {
-    // 容忍模型直接返回关键词数组。
-    record = { terms: value };
-  } else if (value && typeof value === "object") {
-    record = value as Record<string, unknown>;
-  } else {
-    throw new Error("查询理解结果不是 JSON 对象");
-  }
-
-  const rawTerms = record.terms ?? record.keywords ?? record.queries;
-  const rawRewritten = record.rewritten ?? record.rewrite ?? record.rewrites;
-  const terms = sanitizeTerms(rawTerms, SMART_PLAN_MAX_TERMS);
-  if (!terms.length) throw new Error("查询理解未给出有效关键词");
-  const rewritten = sanitizeTerms(rawRewritten, SMART_PLAN_MAX_REWRITES);
-
-  let since = parseDateValue(record.since, false);
-  let until = parseDateValue(record.until, true);
-  if (since !== undefined && until !== undefined && since > until) {
-    const swap = since;
-    since = until;
-    until = swap;
-  }
-  const plan: SmartPlan = { terms, rewritten };
-  if (since !== undefined) plan.since = since;
-  if (until !== undefined) plan.until = until;
-  return plan;
+function candidatePrefix(candidate: SmartCandidate, index: number): string {
+  const title = collapse(candidate.title || "(无标题)", 24);
+  const time = candidate.ts
+    ? new Date(candidate.ts).toISOString().slice(5, 16).replace("T", " ")
+    : "时间未知";
+  return `${index + 1}. [${candidate.kind}]${time} ${title} `;
 }
 
-/** 查询理解提示词：只发送用户查询、当前日期与严格 JSON 输出要求。 */
-export function buildPlanPrompt(query: string, now: Date = new Date()): string {
-  const iso = now.toISOString();
-  const localDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-  const cleanQuery = collapse(query, 1000);
-  return [
-    "你是本地历史会话全文检索的查询理解器，不回答用户问题，只把自然语言查询改写成检索计划。",
-    "请只输出一个严格 JSON 对象，不要 Markdown、解释或代码块。",
-    'JSON 结构：{"terms":["检索词",...],"rewritten":["改写查询",...],"since":"YYYY-MM-DD 或 null","until":"YYYY-MM-DD 或 null"}',
-    `要求：terms 1–${SMART_PLAN_MAX_TERMS} 个，优先给原文可能连续出现的短关键词（1–8 字，或一个专名/数字/英文缩写），保留数字、符号、文件名/命令/型号与英文原写法，不要把数字改写成中文数字；不要用空格把多个概念拼成一个词，不要输出整句；确有必要时再用额外 term 补同义词。`,
-    `rewritten 0–${SMART_PLAN_MAX_REWRITES} 条，只作同义问法展示，不要替代 terms；只有查询含明确时间范围时才填 since/until，否则为 null；日期按本地时区解释。`,
-    `当前时间：${iso}（本地日期 ${localDate}）。`,
-    `用户查询：${cleanQuery}`,
-  ].join("\n");
+function buildCandidateListPrompt(
+  headerLines: readonly string[],
+  candidates: readonly SmartCandidate[],
+  options: { budgetChars: number; maxCandidateChars: number; maxItems?: number },
+): { prompt: string; included: SmartCandidate[] } {
+  const budget = Math.max(1200, options.budgetChars);
+  const maxChars = Math.max(40, options.maxCandidateChars);
+  const maxItems = Math.max(1, Math.min(options.maxItems ?? candidates.length, candidates.length || 1));
+  const selected = candidates.slice(0, maxItems);
+  const header = `${headerLines.join("\n")}\n候选片段：`;
+  const prefixes = selected.map((candidate, index) => candidatePrefix(candidate, index));
+  const prefixTotal = prefixes.reduce((sum, prefix) => sum + prefix.length, 0);
+  const count = Math.max(1, selected.length);
+  const remainingForBodies = budget - header.length - prefixTotal - count * 2;
+  const perBody = Math.max(
+    20,
+    Math.min(maxChars, Math.floor(Math.max(0, remainingForBodies) / count)),
+  );
+  const lines: string[] = [];
+  const included: SmartCandidate[] = [];
+  let used = header.length;
+  for (let index = 0; index < selected.length; index += 1) {
+    const candidate = selected[index];
+    const body = collapse(candidate.snippet, perBody);
+    const line = `${prefixes[index]}${body}`;
+    if (used + line.length + 1 > budget && included.length > 0) break;
+    lines.push(line);
+    used += line.length + 1;
+    included.push({ ...candidate, snippet: body });
+  }
+  return { prompt: `${header}\n${lines.join("\n")}`, included };
 }
 
-/** 构造精筛提示词：候选编号 1..N，总字符数受 SMART_RERANK_PROMPT_BUDGET 约束。 */
+/** 构造粗筛提示词：宽召回短片段 + 选出候选与缺失词，总长 ≤22,000 字符。 */
+export function buildCoarsePrompt(
+  query: string,
+  candidates: readonly SmartCandidate[],
+  options: {
+    maxResults?: number;
+    maxMissing?: number;
+    budgetChars?: number;
+    maxCandidates?: number;
+  } = {},
+): { prompt: string; included: SmartCandidate[] } {
+  const maxResults = Math.max(
+    1,
+    Math.min(Number(options.maxResults) || SMART_COARSE_MAX_PICKS, SMART_COARSE_MAX_PICKS),
+  );
+  const maxMissing = Math.max(
+    0,
+    Math.min(Number(options.maxMissing) || SMART_COARSE_MAX_MISSING_TERMS, 8),
+  );
+  const headerLines = [
+    "你是历史会话检索粗筛器，只判断候选片段与用户查询的相关性，不回答用户问题。",
+    "只输出一个严格 JSON 对象，不要 Markdown、解释或代码块。",
+    'JSON 结构：{"ids":[2,5],"missing":["补搜短词"]}',
+    `要求：从候选中最多选 ${maxResults} 条可能相关的片段，按相关性从高到低只输出候选编号数组 ids；宁可多选可疑相关，不要漏掉可能含答案的片段；没有相关片段时 ids 输出 []；若现有候选不够贴近，可在 missing 给 0–${maxMissing} 个原文可能出现的短词/同义词/英文缩写/数字/代码标识（不要整句、不要重复已有词），无则 missing 输出 []。`,
+    `用户原始查询：${collapse(query, 500)}`,
+  ];
+  return buildCandidateListPrompt(headerLines, candidates, {
+    budgetChars: Math.max(1200, Math.min(Number(options.budgetChars) || SMART_COARSE_PROMPT_BUDGET, 22_000)),
+    maxCandidateChars: SMART_CANDIDATE_CHARS,
+    maxItems: options.maxCandidates ?? candidates.length,
+  });
+}
+
+/** 构造精筛提示词：精读扩展片段，总长 ≤18,000 字符。 */
 export function buildRerankPrompt(
   query: string,
   candidates: readonly SmartCandidate[],
-  options: { maxResults?: number; budgetChars?: number } = {},
+  options: {
+    maxResults?: number;
+    budgetChars?: number;
+    maxCandidateChars?: number;
+    maxCandidates?: number;
+  } = {},
 ): { prompt: string; included: SmartCandidate[] } {
   const maxResults = Math.max(
     1,
     Math.min(Number(options.maxResults) || SMART_MAX_RESULTS, SMART_MAX_RESULTS),
   );
-  const budget = Math.max(1200, Math.min(Number(options.budgetChars) || SMART_RERANK_PROMPT_BUDGET, 20_000));
-  const header = [
+  const headerLines = [
     "你是历史会话检索结果精筛器，只判断候选片段与用户查询的相关性，不回答用户问题。",
     "只输出一个严格 JSON 对象，不要 Markdown、解释或代码块。",
-    `JSON 结构：{"results":[{"id":1,"reason":"简短理由"}]}`,
-    `要求：只从给定候选编号中选择真正有帮助的片段，最多 ${maxResults} 条；按相关性从高到低排序；没有相关片段时 results 输出 []；reason 不超过 40 字。`,
+    'JSON 结构：{"results":[{"id":1,"reason":"简短理由"}]}',
+    `要求：只从给定候选编号中选择真正有帮助的片段，最多 ${maxResults} 条；按相关性从高到低排序；没有相关片段时 results 输出 []；reason 不超过 24 字。`,
     `用户原始查询：${collapse(query, 500)}`,
-    "候选片段：",
-  ].join("\n");
-  const available = Math.max(0, budget - header.length);
+  ];
+  return buildCandidateListPrompt(headerLines, candidates, {
+    budgetChars: Math.max(1200, Math.min(Number(options.budgetChars) || SMART_FINE_PROMPT_BUDGET, 22_000)),
+    maxCandidateChars: Math.max(
+      40,
+      Math.min(
+        Number(options.maxCandidateChars) || SMART_DETAIL_CANDIDATE_CHARS,
+        SMART_DETAIL_CANDIDATE_CHARS,
+      ),
+    ),
+    maxItems: options.maxCandidates ?? candidates.length,
+  });
+}
 
-  const included: SmartCandidate[] = [];
-  const lines: string[] = [];
-  let used = 0;
-  for (let index = 0; index < candidates.length; index += 1) {
-    const candidate = candidates[index];
-    const count = Math.max(1, candidates.length);
-    const remaining = Math.max(0, available - used);
-    const prefix = `${index + 1}. [${candidate.kind}] ${new Date(candidate.ts || 0).toISOString()} ${collapse(candidate.title || "(无标题)", 60)} (会话 ${String(candidate.sessionId).slice(0, 12)}, 片段 ${candidate.segmentId}) `;
-    const perItem = Math.max(80, Math.min(SMART_CANDIDATE_CHARS, Math.floor(remaining / Math.max(1, count - index))));
-    const bodyLimit = Math.max(0, Math.min(perItem, remaining - prefix.length - 2));
-    if (bodyLimit < 20) break;
-    const snippet = collapse(candidate.snippet, bodyLimit);
-    const line = `${prefix}${snippet}`;
-    if (used + line.length + 1 > available && included.length > 0) break;
-    lines.push(line);
-    used += line.length + 1;
-    included.push({ ...candidate, snippet });
+/** 解析粗筛输出：候选编号数组 + 补搜短词；兼容旧版 results 对象格式。 */
+export function parseCoarseResponse(
+  text: string,
+  candidateCount: number,
+  maxPicks = SMART_COARSE_MAX_PICKS,
+  maxMissing = SMART_COARSE_MAX_MISSING_TERMS,
+): SmartCoarseResult {
+  const value = extractJsonFromModelText(text);
+  let rawIds: unknown;
+  let legacyResults: unknown;
+  let rawMissing: unknown = [];
+  if (Array.isArray(value)) {
+    rawIds = value;
+  } else if (value && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    rawIds = record.ids ?? record.id ?? record.picks;
+    legacyResults = record.results ?? record.items;
+    rawMissing =
+      record.missing ??
+      record.missingTerms ??
+      record.followup ??
+      record.keywords ??
+      [];
   }
-
-  return {
-    prompt: `${header}\n${lines.join("\n")}`,
-    included,
-  };
+  const source = Array.isArray(rawIds) ? rawIds : legacyResults;
+  if (!Array.isArray(source)) {
+    throw new Error("粗筛结果缺少 ids 数组");
+  }
+  const limit = Math.max(1, Math.min(Number(maxPicks) || SMART_COARSE_MAX_PICKS, SMART_COARSE_MAX_PICKS));
+  const seen = new Set<number>();
+  const picks: SmartRerankPick[] = [];
+  for (const raw of source) {
+    let rawIndex: unknown;
+    if (typeof raw === "number" || typeof raw === "string") {
+      rawIndex = raw;
+    } else if (raw && typeof raw === "object") {
+      const entry = raw as Record<string, unknown>;
+      rawIndex = entry.id ?? entry.index ?? entry.segmentId;
+    }
+    const index = typeof rawIndex === "string" ? Number(rawIndex.trim()) : Number(rawIndex);
+    if (!Number.isInteger(index) || index < 1 || index > candidateCount) continue;
+    if (seen.has(index)) continue;
+    seen.add(index);
+    picks.push({ index, reason: "" });
+    if (picks.length >= limit) break;
+  }
+  if (source.length > 0 && picks.length === 0) {
+    throw new Error("粗筛结果没有有效候选编号");
+  }
+  const missing = sanitizeTerms(rawMissing, Math.max(0, Math.min(maxMissing, 8))).filter(
+    (term) => Array.from(term).length <= 48,
+  );
+  return { picks, missing };
 }
 
 /** 解析精筛输出；返回按模型排序的候选下标（1-based）。非数组/全无效时抛错触发显式降级。 */
@@ -366,9 +606,13 @@ export function parseRerankResponse(
 }
 
 /** 归一化 worker 返回的候选数组，防御异常数据并限制上限。 */
-export function normalizeSmartCandidates(value: unknown): SmartCandidate[] {
+export function normalizeSmartCandidates(
+  value: unknown,
+  maxCount = SMART_CANDIDATE_LIMIT,
+): SmartCandidate[] {
   if (!Array.isArray(value)) return [];
   const candidates: SmartCandidate[] = [];
+  const cap = Math.max(1, Math.min(Number(maxCount) || SMART_CANDIDATE_LIMIT, SMART_CANDIDATE_LIMIT));
   for (const raw of value) {
     if (!raw || typeof raw !== "object") continue;
     const row = raw as Record<string, unknown>;
@@ -387,7 +631,7 @@ export function normalizeSmartCandidates(value: unknown): SmartCandidate[] {
       matchEnd: Number(row.matchEnd) || 0,
       score: Number(row.score) || 0,
     });
-    if (candidates.length >= SMART_CANDIDATE_LIMIT) break;
+    if (candidates.length >= cap) break;
   }
   return candidates;
 }
@@ -406,11 +650,36 @@ function isAbortLike(error: unknown, signal?: AbortSignal): boolean {
   return false;
 }
 
+function planExcerptTerms(plan: SmartPlan): string[] {
+  const terms: string[] = [];
+  const seen = new Set<string>();
+  for (const term of [...plan.terms, ...plan.lanes.flatMap((lane) => lane.terms)]) {
+    const key = term.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    terms.push(term);
+    if (terms.length >= 48) break;
+  }
+  return terms;
+}
+
+function fallbackItems(
+  pool: readonly SmartCandidate[],
+  params: NormalizedSmartInput,
+): SmartSearchOutput["items"] {
+  return pool
+    .slice(params.offset, params.offset + params.limit)
+    .slice(0, SMART_MAX_RESULTS)
+    .map((candidate, index) => toSmartItem(candidate, "", index + 1));
+}
+
 /**
- * 两段式智能搜索编排：查询理解（1 次模型）→ worker 粗召回 → 精筛（1 次模型）。
+ * 智能搜索编排（最多 2 次模型调用）：
+ * 本地确定性拆词 → 本地多路宽召回（≤64 条短片段）→ 模型粗筛（候选 >16 时；
+ * 同时给补搜词）→ 本地补搜/精读扩段（≤16 条×≤900 字）→ 模型精筛。
  *
- * 硬约束：每次最多 2 次模型调用；候选与 prompt 预算由 buildRerankPrompt 限制；
- * 查询理解/模型/索引失败显式抛 SmartSearchError；仅精筛失败降级为本地候选并标 degraded。
+ * 硬上限：最多 2 次模型调用；粗筛 prompt ≤22,000 字符、精筛 ≤18,000 字符、
+ * 单查询累计 prompt ≤45,000 字符；失败显式降级/报错。
  */
 export async function executeSmartSearch(
   params: NormalizedSmartInput,
@@ -453,28 +722,7 @@ export async function executeSmartSearch(
   const cached = deps.resultCache.get(resultKey);
   if (cached) return cached;
 
-  const planKey = `${modelKey}|${params.query}`;
-  let plan = deps.planCache.get(planKey);
-  if (!plan) {
-    let raw: string;
-    try {
-      raw = await deps.generateText(
-        model,
-        buildPlanPrompt(params.query, (deps.now ?? (() => new Date()))()),
-        SMART_PLAN_TIMEOUT_MS,
-        signal,
-      );
-    } catch (error) {
-      if (isAbortLike(error, signal)) throw new SmartSearchError("aborted", "请求已取消");
-      throw new SmartSearchError("llm_failed", `查询理解失败：${errorMessageOf(error)}`);
-    }
-    try {
-      plan = parsePlanResponse(raw);
-    } catch (error) {
-      throw new SmartSearchError("llm_failed", `查询理解失败：${errorMessageOf(error)}`);
-    }
-    deps.planCache.set(planKey, plan);
-  }
+  const plan = buildLocalPlan(params.query);
 
   let workerResult: SmartCandidateResult;
   try {
@@ -485,20 +733,20 @@ export async function executeSmartSearch(
     throw new SmartSearchError("index_error", errorMessageOf(error));
   }
 
-  const candidates = normalizeSmartCandidates(workerResult?.candidates);
-  const matched = Number(workerResult?.matched) || candidates.length;
+  const broad = normalizeSmartCandidates(workerResult?.candidates);
+  const matched = Number(workerResult?.matched) || broad.length;
   const base: SmartSearchOutput = {
     mode: "smart",
     query: params.query,
     terms: plan.terms,
-    rewritten: plan.rewritten,
+    rewritten: [],
     candidates: matched,
     modelUsed: model,
     degraded: false,
     reason: "",
     items: [],
   };
-  if (!candidates.length) {
+  if (!broad.length) {
     const emptyResult: SmartSearchOutput = {
       ...base,
       reason: "本地索引没有命中这些关键词",
@@ -507,21 +755,129 @@ export async function executeSmartSearch(
     return emptyResult;
   }
 
-  const desired = Math.max(
-    1,
-    Math.min(params.limit + params.offset, SMART_MAX_RESULTS),
-  );
-  const { prompt, included } = buildRerankPrompt(params.query, candidates, {
+  const desired = Math.max(1, Math.min(params.limit + params.offset, SMART_MAX_RESULTS));
+  let finalists: SmartCandidate[];
+
+  if (broad.length <= SMART_DETAIL_CANDIDATE_LIMIT) {
+    // 候选本来就少：跳过粗筛，直接精读精筛，节省一次模型调用。
+    finalists = broad.slice(0, SMART_DETAIL_CANDIDATE_LIMIT);
+  } else {
+    const coarseBuilt = buildCoarsePrompt(params.query, broad, {
+      maxResults: SMART_COARSE_MAX_PICKS,
+      maxMissing: SMART_COARSE_MAX_MISSING_TERMS,
+    });
+    let coarseRaw: string;
+    try {
+      coarseRaw = await deps.generateText(
+        model,
+        coarseBuilt.prompt,
+        SMART_COARSE_TIMEOUT_MS,
+        signal,
+      );
+    } catch (error) {
+      if (isAbortLike(error, signal)) throw new SmartSearchError("aborted", "请求已取消");
+      return {
+        ...base,
+        items: fallbackItems(broad, params),
+        degraded: true,
+        reason: `AI 粗筛失败，以下为本地候选：${errorMessageOf(error)}`,
+      };
+    }
+    let coarse: SmartCoarseResult;
+    try {
+      coarse = parseCoarseResponse(
+        coarseRaw,
+        coarseBuilt.included.length,
+        SMART_COARSE_MAX_PICKS,
+        SMART_COARSE_MAX_MISSING_TERMS,
+      );
+    } catch (error) {
+      return {
+        ...base,
+        items: fallbackItems(broad, params),
+        degraded: true,
+        reason: `AI 粗筛失败，以下为本地候选：${errorMessageOf(error)}`,
+      };
+    }
+
+    const picked: SmartCandidate[] = [];
+    const pickedIds = new Set<number>();
+    for (const pick of coarse.picks) {
+      const candidate = coarseBuilt.included[pick.index - 1];
+      if (!candidate || pickedIds.has(candidate.segmentId)) continue;
+      pickedIds.add(candidate.segmentId);
+      picked.push(candidate);
+    }
+
+    if (
+      coarse.missing.length &&
+      picked.length < SMART_DETAIL_CANDIDATE_LIMIT &&
+      deps.fetchFollowup
+    ) {
+      let followResult: SmartCandidateResult;
+      try {
+        followResult = await deps.fetchFollowup(plan, coarse.missing, params, signal);
+      } catch (error) {
+        if (isAbortLike(error, signal)) throw new SmartSearchError("aborted", "请求已取消");
+        return {
+          ...base,
+          items: fallbackItems(broad, params),
+          degraded: true,
+          reason: `AI 补充检索失败，以下为本地候选：${errorMessageOf(error)}`,
+        };
+      }
+      const more = normalizeSmartCandidates(
+        followResult?.candidates,
+        SMART_FOLLOWUP_CANDIDATE_LIMIT,
+      );
+      for (const candidate of more) {
+        if (picked.length >= SMART_DETAIL_CANDIDATE_LIMIT) break;
+        if (pickedIds.has(candidate.segmentId)) continue;
+        pickedIds.add(candidate.segmentId);
+        picked.push(candidate);
+      }
+    }
+
+    if (!picked.length) {
+      const emptyResult: SmartSearchOutput = {
+        ...base,
+        reason: coarse.missing.length
+          ? "AI 判断候选片段均不相关，补搜也未命中"
+          : "AI 判断候选片段均不相关",
+      };
+      deps.resultCache.set(resultKey, emptyResult);
+      return emptyResult;
+    }
+    finalists = picked.slice(0, SMART_DETAIL_CANDIDATE_LIMIT);
+  }
+
+  let expanded = finalists;
+  if (deps.expandCandidates) {
+    try {
+      const expandResult = await deps.expandCandidates(finalists, plan, params, signal);
+      const expandedCandidates = normalizeSmartCandidates(
+        expandResult?.candidates,
+        SMART_DETAIL_CANDIDATE_LIMIT,
+      );
+      if (expandedCandidates.length) expanded = expandedCandidates;
+    } catch (error) {
+      if (isAbortLike(error, signal)) throw new SmartSearchError("aborted", "请求已取消");
+      return {
+        ...base,
+        items: fallbackItems(finalists.length ? finalists : broad, params),
+        degraded: true,
+        reason: `AI 精读扩段失败，以下为本地候选：${errorMessageOf(error)}`,
+      };
+    }
+  }
+
+  const { prompt: finePrompt, included } = buildRerankPrompt(params.query, expanded, {
     maxResults: desired,
+    budgetChars: SMART_FINE_PROMPT_BUDGET,
   });
 
   try {
-    const raw = await deps.generateText(
-      model,
-      prompt,
-      SMART_RERANK_TIMEOUT_MS,
-      signal,
-    );
+    const raw = await deps.generateText(model, finePrompt, SMART_FINE_TIMEOUT_MS, signal);
     const picks = parseRerankResponse(raw, included.length, desired);
     const items = picks
       .slice(params.offset, params.offset + params.limit)
@@ -537,20 +893,16 @@ export async function executeSmartSearch(
     return output;
   } catch (error) {
     if (isAbortLike(error, signal)) throw new SmartSearchError("aborted", "请求已取消");
-    const fallbackItems = candidates
-      .slice(params.offset, params.offset + params.limit)
-      .slice(0, SMART_MAX_RESULTS)
-      .map((candidate, index) => toSmartItem(candidate, "", index + 1));
     return {
       ...base,
-      items: fallbackItems,
+      items: fallbackItems(expanded, params),
       degraded: true,
       reason: `AI 精筛失败，以下为本地候选：${errorMessageOf(error)}`,
     };
   }
 }
 
-/** 把粗召回候选转换成最终 SearchItem（带精筛理由）。 */
+/** 把候选片段转换成最终 SearchItem（带精筛理由）。 */
 export function toSmartItem(
   candidate: SmartCandidate,
   reason: string,
@@ -572,3 +924,5 @@ export function toSmartItem(
   };
   return item;
 }
+
+export { planExcerptTerms };

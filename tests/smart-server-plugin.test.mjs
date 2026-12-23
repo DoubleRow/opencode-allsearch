@@ -131,14 +131,11 @@ async function setupPlugin({
   };
 }
 
-test("server 插件 smartSearch：默认模型回退、两跳调用、sidecar 参数与输出映射", async () => {
+test("server 插件 smartSearch：默认模型回退、两调用编排、sidecar 参数与输出映射", async () => {
   const env = await setupPlugin({
-    generate(input, count) {
-      if (count === 1) {
-        assert.match(input.prompt, /用户查询：上次索引重建很慢/);
-        return JSON.stringify({ terms: ["索引重建", "慢"], rewritten: ["索引重建很慢"] });
-      }
+    generate(input) {
       assert.match(input.prompt, /用户原始查询：上次索引重建很慢/);
+      assert.match(input.prompt, /精筛器/);
       assert.match(input.prompt, /1\. \[assistant\]/);
       return JSON.stringify({ results: [{ id: 2, reason: "解释了解决过程" }] });
     },
@@ -151,7 +148,9 @@ test("server 插件 smartSearch：默认模型回退、两跳调用、sidecar �
     });
     assert.equal(output.mode, "smart");
     assert.equal(output.degraded, false);
-    assert.deepEqual(output.terms, ["索引重建", "慢"]);
+    assert.ok(output.terms.includes("索引"));
+    assert.ok(output.terms.includes("重建"));
+    assert.deepEqual(output.rewritten, []);
     assert.equal(output.candidates, 2);
     assert.deepEqual(output.modelUsed, {
       providerID: "opencode-go",
@@ -162,7 +161,7 @@ test("server 插件 smartSearch：默认模型回退、两跳调用、sidecar �
     assert.equal(output.items[0].segmentId, 2);
     assert.equal(output.items[0].reason, "解释了解决过程");
     assert.equal(env.modelDefaultCalls.length, 1);
-    assert.equal(env.generateCalls.length, 2);
+    assert.equal(env.generateCalls.length, 1);
     assert.deepEqual(env.generateCalls[0].input.model, {
       providerID: "opencode-go",
       id: "deepseek-v4.1-flash",
@@ -170,20 +169,34 @@ test("server 插件 smartSearch：默认模型回退、两跳调用、sidecar �
     assert.ok(env.generateCalls[0].options.signal instanceof AbortSignal);
     const sidecarCall = env.state.calls.find((call) => call.method === "smartCandidates");
     assert.ok(sidecarCall);
-    assert.deepEqual(sidecarCall.params.terms, ["索引重建", "慢"]);
-    assert.equal(sidecarCall.params.limit, 24);
+    assert.ok(sidecarCall.params.terms.includes("索引"));
+    assert.ok(sidecarCall.params.terms.includes("重建"));
+    assert.equal(sidecarCall.params.terms.length <= 16, true);
+    assert.equal(sidecarCall.params.limit, 64);
     assert.equal(sidecarCall.params.maxPerSession, 2);
     assert.equal(sidecarCall.params.overflowMaxPerSession, 4);
-    assert.equal(sidecarCall.params.maxChars, 280);
+    assert.equal(sidecarCall.params.maxChars, 200);
+    assert.ok(Array.isArray(sidecarCall.params.lanes));
+    assert.equal(sidecarCall.params.lanes.length, 1);
+    assert.deepEqual(sidecarCall.params.lanes[0], {
+      terms: sidecarCall.params.terms,
+      weight: 1,
+    });
     assert.equal(sidecarCall.params.includeReasoning, true);
     assert.equal(sidecarCall.params.includeTools, true);
-    assert.equal(sidecarCall.options.timeoutMs, 20_000);
+    assert.equal(sidecarCall.options.timeoutMs, 10_000);
+    const expandCall = env.state.calls.find((call) => call.method === "smartExpand");
+    assert.ok(expandCall);
+    assert.deepEqual(expandCall.params.items, [{ segmentId: 1 }, { segmentId: 2 }]);
+    assert.ok(expandCall.params.terms.includes("索引"));
+    assert.equal(expandCall.params.maxChars, 900);
+    assert.equal(expandCall.options.timeoutMs, 10_000);
     assert.equal(env.state.calls.some((call) => call.method === "search"), false);
 
     // 第二次同查询命中结果缓存：不再调用模型与 sidecar。
     const cached = await env.call({ query: "上次索引重建很慢怎么解决", limit: 10, includeReasoning: true });
     assert.deepEqual(cached, output);
-    assert.equal(env.generateCalls.length, 2);
+    assert.equal(env.generateCalls.length, 1);
     assert.equal(env.state.calls.filter((call) => call.method === "smartCandidates").length, 1);
   } finally {
     await env.cleanup();
@@ -192,12 +205,7 @@ test("server 插件 smartSearch：默认模型回退、两跳调用、sidecar �
 
 test("server 插件 smartSearch：显式模型覆盖默认模型且不继承 variant", async () => {
   const env = await setupPlugin({
-    generate(input, count) {
-      if (input.prompt.includes("查询理解器")) {
-        return count === 1
-          ? '{"terms":["连接池"]}'
-          : '{"terms":["连接池"]}';
-      }
+    generate() {
       return '{"results":[{"id":1,"reason":"相关"}]}';
     },
   });
@@ -224,7 +232,7 @@ test("server 插件 smartSearch：显式模型覆盖默认模型且不继承 var
       model: { providerID: "deepseek", id: "deepseek-flash", variant: "high" },
     });
     assert.equal(withVariant.degraded, false);
-    assert.deepEqual(env.generateCalls[2].input.model, {
+    assert.deepEqual(env.generateCalls[1].input.model, {
       providerID: "deepseek",
       id: "deepseek-flash",
       variant: "high",
@@ -234,7 +242,7 @@ test("server 插件 smartSearch：显式模型覆盖默认模型且不继承 var
   }
 });
 
-test("server 插件 smartSearch：无默认模型/查询理解失败/未就绪/降级的 RPC 错误映射", async () => {
+test("server 插件 smartSearch：无默认模型/未就绪/精筛失败降级的 RPC 错误映射", async () => {
   // 无默认模型。
   const noModel = await setupPlugin({ defaultModel: null });
   try {
@@ -246,46 +254,31 @@ test("server 插件 smartSearch：无默认模型/查询理解失败/未就绪/�
     await noModel.cleanup();
   }
 
-  // 查询理解模型报错 → llm_failed。
-  let phase = "plan";
-  const llmFail = await setupPlugin({
-    generate(input) {
-      if (input.prompt.includes("查询理解器")) {
-        if (phase === "plan") throw new Error("provider 连接失败");
-        if (input.prompt.includes("另一个查询")) return '{"terms":["另一个"]}';
-        return '{"terms":["第三个"]}';
-      }
-      if (phase === "badRerank") return "not json";
-      return '{"results":[]}';
+  const env = await setupPlugin({
+    generate() {
+      return "not json";
     },
   });
   try {
-    const result = await llmFail.call({ query: "连接池" });
-    assert.equal(result.__error.type, "llm_failed");
-    assert.match(result.__error.message, /查询理解失败：provider 连接失败/);
-    assert.equal(llmFail.state.calls.some((call) => call.method === "smartCandidates"), false);
-
     // sidecar 未就绪 → not_ready。
-    phase = "ok";
     const { SidecarError } = await import(sidecarUrl);
-    llmFail.state.handlers.set("smartCandidates", async () => {
+    env.state.handlers.set("smartCandidates", async () => {
       throw new SidecarError("索引为空", "not_ready");
     });
-    const notReady = await llmFail.call({ query: "另一个查询" });
+    const notReady = await env.call({ query: "另一个查询" });
     assert.equal(notReady.__error.type, "not_ready");
     assert.deepEqual(notReady.__error.data, { reason: "索引为空" });
 
-    // 精筛失败 → 降级成功。
-    phase = "badRerank";
-    llmFail.state.handlers.set("smartCandidates", async () => ({
+    // 精筛非法 JSON → 降级成功并返回本地候选。
+    env.state.handlers.set("smartCandidates", async () => ({
       matched: 1,
       candidates: [candidate(7)],
     }));
-    const degraded = await llmFail.call({ query: "第三个查询" });
+    const degraded = await env.call({ query: "第三个查询" });
     assert.equal(degraded.degraded, true);
     assert.match(degraded.reason, /^AI 精筛失败，以下为本地候选：/);
     assert.equal(degraded.items[0].segmentId, 7);
   } finally {
-    await llmFail.cleanup();
+    await env.cleanup();
   }
 });

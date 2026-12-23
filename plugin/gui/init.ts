@@ -21,7 +21,6 @@ import {
   SEARCH_DEBOUNCE_MS,
   SEARCH_LIMIT,
   SEARCH_SNIPPET_LIMIT,
-  SMART_SEARCH_DEBOUNCE_MS,
   SMART_SEARCH_LIMIT,
   STREAM_LINE_PAGE,
   STREAM_PAGE,
@@ -66,8 +65,8 @@ const PANEL_POLL_MS = 150;
 // 同时避免原先 10s 直接切断冷盘上的首次摘要/原文请求。
 const RPC_TIMEOUT_SECONDS = {
   search: 35,
-  // 最坏两跳模型超时 15s + 25s、候选 20s，留 10s 余量让 sidecar/降级结果先回界面。
-  smartSearch: 70,
+  // 最坏计划 25s + 粗筛 35s + 精筛 25s + 本地候选/扩段 10s×3，留余量让 sidecar/降级结果先回界面。
+  smartSearch: 130,
   stream: 35,
   summary: 35,
   read: 35,
@@ -238,7 +237,12 @@ export default plugin.defineWindow((ctx) => {
       return;
     }
     lastSmartModelValue = next;
-    if (state.open && state.searchMode === "smart" && state.query.trim()) {
+    if (
+      state.open &&
+      state.searchMode === "smart" &&
+      state.query.trim() &&
+      state.searchState !== "idle"
+    ) {
       restartSearchNow();
     }
     refresh();
@@ -511,7 +515,8 @@ export default plugin.defineWindow((ctx) => {
     if (state.searchState === "idle") {
       refresh();
       requestEditorFocus(true);
-      scheduleSearch(text);
+      // 精确模式保持输入即搜；智能模糊必须按 Enter 或点击「搜索」才发模型请求。
+      if (state.searchMode !== "smart") scheduleSearch(text);
       return;
     }
     // loading 状态：等待进行中的防抖/RPC 完成（正常关闭时会重置为 idle）。
@@ -526,7 +531,31 @@ export default plugin.defineWindow((ctx) => {
 
   // ---------- 搜索 ----------
 
+  /** 智能模式输入变化：只更新查询并作废旧结果，不自动发模型请求。 */
+  function updateSmartInput(text: string) {
+    state.query = text;
+    clearSearchTimer();
+    invalidateSelectTimer();
+    searchSeq += 1;
+    clearSmartMeta();
+    const hadItems = state.items.length > 0;
+    state.searchState = "idle";
+    state.searchError = "";
+    if (hadItems) {
+      state.items = [];
+      state.itemsRev += 1;
+      state.active = 0;
+      state.scrollTarget = null;
+      clearPreview();
+    }
+    refresh();
+  }
+
   function scheduleSearch(text: string) {
+    if (state.searchMode === "smart") {
+      updateSmartInput(text);
+      return;
+    }
     state.query = text;
     clearSearchTimer();
     invalidateSelectTimer();
@@ -552,12 +581,10 @@ export default plugin.defineWindow((ctx) => {
     state.active = 0;
     state.scrollTarget = null;
     clearPreview();
-    const delay =
-      state.searchMode === "smart" ? SMART_SEARCH_DEBOUNCE_MS : SEARCH_DEBOUNCE_MS;
     searchTimer = later(() => {
       searchTimer = null;
       void runSearch(trimmed, seq);
-    }, delay);
+    }, SEARCH_DEBOUNCE_MS);
   }
 
   /** 立即按当前模式重跑已有查询（切模式/固定模型变更/retry），作废旧序号与旧结果。 */
@@ -721,23 +748,48 @@ export default plugin.defineWindow((ctx) => {
     }
   }
 
+  function submitField() {
+    if (state.searchMode === "smart" && state.searchState !== "ready") {
+      submitSmartSearch();
+      return;
+    }
+    openActive();
+  }
+
+  /** 智能模式手动提交当前输入（Enter / 搜索按钮）。 */
+  function submitSmartSearch() {
+    if (state.searchMode !== "smart" || state.searchState === "loading") return;
+    const text = (state.query || editor.Text()).trim();
+    if (!text) return;
+    if (state.query !== text) state.query = text;
+    startSearchNow(text);
+    requestEditorFocus(false);
+  }
+
   function setSearchMode(next: SearchMode) {
     if (state.searchMode === next) return;
     state.searchMode = next;
     clearSmartMeta();
+    clearSearchTimer();
+    invalidateSelectTimer();
+    searchSeq += 1;
+    state.searchError = "";
+    state.items = [];
+    state.itemsRev += 1;
+    state.active = 0;
+    state.scrollTarget = null;
+    clearPreview();
     if (!state.query.trim()) {
-      clearSearchTimer();
-      invalidateSelectTimer();
-      searchSeq += 1;
       state.searchState = "idle";
-      state.searchError = "";
-      state.items = [];
-      state.itemsRev += 1;
-      state.active = 0;
-      state.scrollTarget = null;
-      clearPreview();
       refresh();
       requestEditorFocus(false);
+      return;
+    }
+    if (next === "smart") {
+      // 切到智能化不自动发请求；等用户按 Enter 或点击「搜索」。
+      state.searchState = "idle";
+      refresh();
+      requestEditorFocus(true);
       return;
     }
     startSearchNow(state.query.trim());
@@ -1404,6 +1456,8 @@ export default plugin.defineWindow((ctx) => {
     hoverIndex,
     rowPress: onRowPress,
     submitActive: openActive,
+    submitField,
+    submitSearch: submitSmartSearch,
     setFilter,
     setSearchMode,
     setSmartModel,

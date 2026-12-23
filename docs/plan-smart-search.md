@@ -3,10 +3,11 @@
 ## 目标与边界
 
 - GUI 搜索浮层新增独立「精确 / 智能模糊」开关，默认关闭；关闭时精确 `search` 的 RPC、时效与结果完全不变，TUI/CLI 不受影响。
-- 开启后用户用自然语言描述查询，由宿主当前配置的模型理解意图并在本地索引检索历史会话片段；结果复用现有预览/高亮/只读回放/打开会话。
+- 开启后用户用自然语言描述查询，本地先拆词并宽召回，再由宿主当前配置的模型粗筛/精读精筛；结果复用现有预览/高亮/只读回放/打开会话。
 - 不依赖 opencode-mem/向量插件，不做本地向量推理，不新增运行时依赖，不改索引 schema，不写 `opencode.db`。
 - 仅当用户显式开启智能模糊时，才把**原始查询 + 有限候选片段**发给宿主模型；禁止全库上传。
-- 单次查询硬上限：最多 2 次模型调用、24 条候选、默认每会话最多 2 条（候选不足时同会话最多补齐到 4 条）、每段 ≤280 字、精筛 prompt ≤8000 字符、最多 20 条结果。
+- 单次查询硬上限：最多 2 次模型调用、宽召回 ≤64 条候选（短片段 ≤240 字，默认截取 200 字）、粗筛 ≤16 条、精读 ≤16 条 × ≤900 字；粗筛 prompt ≤22,000 字符、精筛 prompt ≤18,000 字符、单查询累计 ≤45,000 字符；最多 20 条结果。
+- GUI 智能模式按 Enter 或点击「搜索」按钮手动提交，输入停顿不自动发模型请求。
 
 ## 模型选择
 
@@ -20,24 +21,26 @@
 
 ## 两段式流程
 
-1. **查询理解**（模型调用 1，超时 15s）
-   - 只发送用户查询 + 当前日期，要求严格 JSON：
-     `{"terms":[…≤8],"rewritten":[…≤3],"since":"YYYY-MM-DD|null","until":"YYYY-MM-DD|null"}`
-   - `terms` 要求原文可能连续出现的短关键词（1–8 字或专名/数字/英文缩写），保留数字与英文原写法，不用空格拼接多概念、不改写数字为中文数字；`rewritten` 只作界面同义问法展示。
-   - 解析容错：允许代码块/前后说明文字/关键词数组；校验关键词非空、≤8、去重；可选时间范围解析并修正倒置；非法 JSON 或空关键词 → `llm_failed`。
-   - 查询理解结果按 `模型+查询` 进入 10 分钟 TTL / 64 条 LRU 缓存。
-2. **本地粗召回**（sidecar 确定性 SQLite，无 LLM）
+1. **本地确定性拆词**（无模型调用）
+   - `plugin/smart.ts::extractLocalQueryTerms` / `buildLocalPlan`：英文/代码标识、数字与 `Intl.Segmenter` 中文分词，过滤虚词并去重，最多 16 个词；英文/命令整体收词后跳过其子词（如 `Ctrl+F` 不再拆成 `Ctrl`、`F`）。
+   - 前 8 个词为主 lane（权重 1），其余最多 8 个词为补充 lane（权重 0.75）。
+   - 不调用模型、不读源库；无词时退回按空白/标点拆片。
+2. **本地宽召回**（sidecar 确定性 SQLite，无 LLM）
    - `lib/index-db.mjs::smartCandidates` + `plugin/worker.mjs` 的 `smartCandidates` 方法（纳入搜索串行队列，可取消排队请求）。
-   - 多词 OR：≥3 字词走 `segment_fts` trigram，1–2 字走 `segment_short_fts`，混合词分别查询后合并；按命中词数 + 词内 RRF(sum 1/(60+rank)) 排序，不使用 AND；可按 `since/until` 与 `includeReasoning/includeTools` 过滤。
-   - 默认每会话最多 2 条；首轮未凑满候选时放宽到每会话最多 4 条补位；仍不足 24 条时，对 0 命中检索词按空白/标点拆片并用本地中文分词（`Intl.Segmenter`，零新依赖）拆子词补召回，预留最多 4 个候选位且不改变已入选主候选；总候选上限 24 条，只为选中候选读正文并围绕最早命中截断为 ≤280 字（含省略号）。
+   - 主词/备选词分 lane 做多词 OR：≥3 字词走 `segment_fts` trigram，1–2 字走 `segment_short_fts`，按 lane 权重 × 词 IDF × 词内 RRF(sum 1/(60+rank)) 融合；可按 `includeReasoning/includeTools` 过滤。
+   - 默认每会话最多 2 条，候选不足时放宽到 4 条；对 0 命中检索词按空白/标点拆片并用本地中文分词拆子词兜底；总候选 ≤64 条，每段正文围绕命中压缩为 ≤200 字（红线上限 240 字）。
    - 精确 `searchSegments` 保持不变。
-3. **模型精筛**（模型调用 2，超时 25s）
-   - 发送原始查询 + 编号候选片段；`buildRerankPrompt` 按 8000 字符总预算自适应截断每条片段。
-   - 模型返回 `{"results":[{"id":1,"reason":"短理由"}]}`；校验 id 在 `1..N`、去重、按模型顺序截取 ≤20 条；空数组视为合法「均不相关」并给出明确原因。
-   - 精筛失败/超时/非法 JSON → `degraded=true`，返回本地粗召回前若干条，原因写为「AI 精筛失败，以下为本地候选：…」，不缓存降级结果。
-4. **结果映射**
-   - 复用现有 `SearchItem`（新增可选 `reason`）；`terms` 用于列表/详情高亮；输出包含 `terms / rewritten / candidates / modelUsed / degraded / reason / items`。
-   - 完整成功结果按 `模型+查询+limit+offset+过滤` 进入 5 分钟 TTL / 32 条 LRU 缓存。
+3. **模型粗筛 + 本地补搜**（模型调用 1，超时 35s；候选 ≤16 条时跳过）
+   - 把 ≤64 条短片段（前缀只保留序号/类型/短时间/短标题，不带会话与片段 id）交给模型，只返回候选编号数组 `ids`（最多 16 个）与 `missing`（最多 4 个补搜短词）；prompt 实测约 15–16k 字符（红线 ≤22,000）。候选输出为纯编号数组，避免生成未展示的多余文本。
+   - 若有补搜词，本地 `smartCandidates` 再搜最多 8 条新候选（缺失词 lane 权重 1）；否则直接进入扩段。
+4. **本地扩段 + 模型精筛**（模型调用 2，超时 25s）
+   - `plugin/worker.mjs` 的 `smartExpand` 只读入选 ≤16 个片段，用 `expandSmartCandidates` 围绕多命中密度窗口截取 ≤900 字正文。
+   - 精筛 prompt 发送原始查询 + 编号长片段，要求返回候选序号与 ≤24 字短理由，最多 20 条；prompt ≤18,000 字符；校验序号、去重、空数组合法。
+   - 粗筛/补搜/扩段/精筛失败或超时 → `degraded=true` 返回本地候选并说明原因（分别标注粗筛/补充检索/扩段/精筛失败），不缓存降级结果。
+   - 不设总硬截止：两次模型调用各自超时/取消；关闭浮层即取消在途请求。候选本来 ≤16 条时跳过粗筛，只做 1 次精筛。
+5. **结果映射**
+   - 复用现有 `SearchItem`（新增可选 `reason`）；`terms`（本地检索词）用于列表/详情高亮；输出包含 `terms / rewritten（兼容字段，恒空数组）/ candidates / modelUsed / degraded / reason / items`。
+   - 完整成功结果按 `模型+查询+limit+offset+过滤` 进入 5 分钟 TTL / 32 条 LRU 缓存；不单独缓存拆词结果（本地拆词只需毫秒级）。
 
 ## 错误与状态
 
@@ -45,19 +48,18 @@
 | --- | --- | --- |
 | 查询为空 | `mode:none`、`reason:"查询为空"` | GUI 不会发送空查询 |
 | 无可用模型/读取默认模型失败 | `model_unavailable` | 「智能搜索失败：…」+ 重试 |
-| 查询理解超时/非法 JSON/模型报错 | `llm_failed` | 「智能搜索失败：查询理解失败：…」+ 重试 |
 | 索引未就绪/损坏 | `not_ready` / `index_error` | 显式错误 + 重试 |
-| 精筛失败/超时/非法 JSON | 成功但 `degraded:true` | 元信息行标注降级原因 + 本地候选 |
+| 粗筛/补充检索/扩段/精筛失败或超时/非法 JSON | 成功但 `degraded:true` | 元信息行标注降级原因 + 本地候选 |
 | 本地无候选/模型合法空结果 | 成功、`items:[]` + `reason` | 空状态显示原因，不伪装普通成功 |
 
 ## 涉及文件
 
 - `plugin/rpc.ts`：新增 `smartSearch` 契约与 TS 类型；原 `search` 契约未动。
-- `plugin/smart.ts`：纯逻辑（输入归一化、提示词与预算、JSON 解析、两段式编排、候选归一化）。
-- `plugin/index.ts`：注册 `smartSearch`，模型解析、`ctx.experimental.generate.text` 调用（超时/取消）、sidecar 转发与错误映射、TTL LRU 缓存。
-- `plugin/worker.mjs` + `lib/index-db.mjs`：确定性粗召回 `smartCandidates`。
+- `plugin/smart.ts`：纯逻辑（输入归一化、本地拆词计划、提示词与分阶段预算、粗筛/精筛 JSON 解析、两次调用编排、候选归一化）。
+- `plugin/index.ts`：注册 `smartSearch`，模型解析、`ctx.experimental.generate.text` 调用（超时/取消）、sidecar 转发（候选/补搜/扩段）与错误映射、TTL LRU 缓存。
+- `plugin/worker.mjs` + `lib/index-db.mjs`：确定性多 lane 宽召回 `smartCandidates`、扩段 `expandSmartCandidates` / worker `smartExpand`。
 - `plugin/gui/plugin.toml`：新增 `[[stores]] name="smart-model" scope="global"`。
-- `plugin/gui/{types,model,init,view-overlay,view-detail}.ts`：搜索模式、模型 Store/设置项/浮层模型栏、防抖/序号/取消、AI 元信息与降级/错误/空状态、AI 关键词高亮与理由显示。
+- `plugin/gui/{types,model,init,view-overlay,view-detail}.ts`：搜索模式、智能模式手动提交（Enter/搜索按钮，无输入防抖）、模型 Store/设置项/浮层模型栏、检索词元信息与降级/错误/空状态、检索词高亮与理由显示。
 - `tests/smart-search.test.mjs`、`tests/smart-candidates.test.mjs`、`tests/smart-gui-model.test.mjs`、`tests/smart-server-plugin.test.mjs`、`tests/gui-runtime.test.mjs`。
 
 ## 自动化验收
@@ -69,13 +71,13 @@ pnpm lint
 pnpm test
 ```
 
-已覆盖：模型优先级与持久化、查询理解/精筛 JSON 容错、prompt 预算、最多 2 次模型调用、缓存、降级/空/错误/取消、多词 OR/短词/时间过滤/每会话上限与候选不足放宽/零命中词拆分兜底/片段截断、worker `--serve` 分发、GUI 模式切换/防抖/模型跟随与固定/设置同步/过期响应丢弃/高亮。
+已覆盖：模型优先级与持久化、本地拆词/停用词/lane 权重、粗筛/精筛 JSON 容错、分阶段 prompt 预算、最多 2 次模型调用与稀疏候选跳过粗筛、缓存、降级/空/错误/取消、多 lane RRF/IDF/短词/类型过滤/每会话上限与候选不足放宽/零命中词拆分兜底/长文扩段/片段截断、worker `--serve` 分发（`smartCandidates`/`smartExpand`）、GUI 手动 Enter/搜索按钮提交/模型跟随与固定/设置同步/过期响应丢弃/高亮。
 
 ## 真机探针（【未验】，Desktop 修改后必做）
 
 1. 确认 `node_modules` 版本与 lock 一致（本机公开镜像最新 2.6.6；宿主 v2.6.7 所用 API 已在 2.6.7 本地类型核实）。修改 `plugin/gui/*`/`plugin.toml` 后，在 Settings › Extensions › Plugins 重新确认信任并**完全退出重启** OpenCode Desktop。
 2. 打开浮层，确认默认「精确」：输入关键词只出现 `search` 请求，速度/结果与改动前一致；占位与类型筛选不变。
-3. 切到「智能模糊」：确认占位改为自然语言描述、出现模型下拉与「生效：…」；输入一句自然语言问题后等待约 350ms + 模型时间，确认结果展示「AI 理解：关键词」「模型：…」，点击结果能预览/回放/打开会话，详情高亮 AI 关键词并显示「AI 理由」。
+3. 切到「智能模糊」：确认不会自动请求；占位改为自然语言描述并出现模型下拉与「搜索」按钮；输入一句自然语言问题后**停顿不会触发**，按 Enter 或点击「搜索」后才提交；确认结果展示「检索词：…」「模型：…」，点击结果能预览/回放/打开会话，详情高亮检索词并显示「AI 理由」；请求/降级/空结果均给明确状态。
 4. 在浮层下拉与 Settings › Plugins 间切换固定模型：确认浮层立即重跑当前查询、设置页选中同步；重启 Desktop 后固定选择保留。切回「跟随当前会话模型（自动）」，在会话里切换模型后重新查询，确认下一次请求使用新模型且不继承 reasoning 档位。
 5. 断开/切到不可用模型或模型报错：确认显示「智能搜索失败」并可重试，不静默换模型；精筛失败场景确认显示「AI 精筛失败，以下为本地候选」与本地结果。
-6. 用自然语言查询含相对时间（如「上周」「12 月」），确认查询理解返回合理 `terms/since/until`；检查日志/界面无 token/密钥，确认模型请求仅包含查询与有限候选片段（可在宿主模型调用日志核对 prompt ≤8000 字符）。
+6. 用含数字/英文/命令的自然语言查询确认浮层「检索词」含对应词；检查日志/界面无 token/密钥，确认模型请求仅包含查询与有限候选片段（可在宿主模型调用日志核对粗筛 prompt ≤22,000 字符、精筛 ≤18,000 字符、单次查询累计 ≤45,000 字符、最多 2 次调用）。

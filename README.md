@@ -18,10 +18,12 @@ Current version **1.3.0** (2026-12-21) · [CHANGELOG](./CHANGELOG.md) ·
 - **Search**: exact-first — SQLite FTS5 trigram for queries of 3+ characters, plus a short-word
   FTS index for 1–2 character queries (e.g. CJK words); BM25 + segment/session RRF ranking.
 - **Optional smart fuzzy search**: off by default; an in-overlay toggle sends the natural-language
-  query through a two-stage host-model pipeline (query understanding ≤8 terms → local FTS5 OR
-  recall ≤24 candidates / ≤2 per session / ≤280 chars each → rerank ≤20 results). At most 2 model
-  calls per query, strict JSON validation, short TTL caches, explicit error/degraded/empty states;
-  never sends the full database or uses local vector inference.
+  query through a three-call host-model pipeline (query understanding with primary/alternate terms
+  and hypothetical lexical clues → local FTS5 multi-lane recall ≤64 candidates / ≤200 chars each →
+  coarse pick ≤16 + missing terms → local expand ≤16 × ≤900 chars → rerank ≤20 results). Prompt
+  budgets 22k/18k/45k chars; smart mode submits only on Enter or the Search button; strict JSON
+  validation, short TTL caches, explicit error/degraded/empty states; never sends the full database
+  or uses local vector inference.
 - **Local & read-only by default**: the source `opencode.db` is opened read-only; the sidecar index
   lives at `~/.local/share/opencode-oc-search/index.db` (safe to delete and rebuild). Indexing,
   sync and exact search make zero network/LLM calls; runtime dependencies remain zero.
@@ -76,8 +78,7 @@ Current version **1.3.0** (2026-12-21) · [CHANGELOG](./CHANGELOG.md) ·
 
 - **跨会话全文**：用户提问、助手正文、思考过程、工具输入 / 输出；排除 base64 附件与文件正文。
 - **精确优先**：FTS5 trigram（≥3 字符）+ 1–2 字短词 FTS 索引（隔字符 trigram，元数据缓存、首屏 snippet 懒读正文）。
-- **可选大模型智能模糊**：默认关闭；显式开启后两段式「查询理解 → 本地多词 OR 粗召回 → 模型精筛」，
-  每次最多 2 次模型调用、24 条候选、精筛 prompt ≤8000 字符；模型优先级为固定覆盖 > 当前会话模型 > 宿主默认。
+- **可选大模型智能模糊**：默认关闭；显式开启后两次调用「本地确定性拆词 → 多路宽召回（≤64 条短片段）→ 模型粗筛（≤16 条 + 补搜词）→ 本地扩段（≤16 条 × ≤900 字）→ 模型精筛（≤20 条）」，最多 2 次模型调用；分阶段 prompt 预算 22k/18k、总计 ≤45k 字符；模型优先级为固定覆盖 > 当前会话模型 > 宿主默认。智能模式按 Enter 或点击「搜索」按钮手动提交，不随输入停顿自动发请求。
 - **默认本地闭环**：旁路索引，只读源库；索引/同步/精确搜索零模型调用，索引可删可重建。
 - **只读回放**：命中会话整段分页加载，不写回源库。
 - **GUI / TUI 共用一套 RPC**：`search` / `smartSearch` / `read` / `summary` / `stream` / `status`。
@@ -151,30 +152,29 @@ pnpm install      # 只有开发依赖；运行时依赖为 0（TUI 源码直载
 | `Esc` / 点击浮层外 | 关闭浮层（不影响右侧详情栏）；浮层遮罩让出详情栏宽度，面板可点击/滚动 |
 | 筛选条（类型） | `ui.segmented` 切换「全部 / 回答 / 工具 / 思考 / 提问」；保持输入并回到第一条；当前筛选无命中时清空预览 |
 | 搜索模式 | 同一筛选行左侧 `ui.segmented` 切换「精确 / 智能模糊」，默认精确；精确模式保持原 120ms 防抖、`search` RPC 与结果完全不变 |
-| 智能模糊开关 | 开启后占位改为自然语言描述，防抖 350ms 调用 `smartSearch`；展示「AI 理解」关键词、改写、实际模型与降级/空结果原因；模型下拉与设置页共用 `smart-model` Store |
+| 智能模糊开关 | 开启后占位改为自然语言描述并出现「搜索」按钮；**输入停顿不发请求，按 Enter 或点击「搜索」按钮才调用 `smartSearch`**；展示「检索词」、改写、实际模型与降级/空结果原因；模型下拉与设置页共用 `smart-model` Store |
 | 模型选择 | 默认跟随当前会话 composer 模型（每次请求读取，不继承 reasoning 档位）；Settings › Plugins 可固定覆盖并全局持久化；都没有时服务端回退宿主默认模型，不静默换模型 |
-| 降级/失败 | 精筛失败显示「AI 精筛失败，以下为本地候选」；查询理解/模型/索引失败显式报错可重试；空结果说明原因，不伪装成功 |
+| 降级/失败 | 精筛失败显示「AI 精筛失败，以下为本地候选」；粗筛/模型/索引失败显式降级或报错可重试；空结果说明原因，不伪装成功 |
 | 浮层宽度 | 按可用窗口宽度计算，最宽 720px；右侧详情栏展开/收起/拖宽时轮询重算并自动避让；智能模式为模型栏与元信息行预留高度 |
-| RPC 超时 | 精确/详情统一 35 秒（sidecar 单次上限 30 秒，先返回真实超时原因）；`smartSearch` 70 秒（内部两跳模型调用各 15s/25s 超时，候选检索 20s）；失败显示错误可重试，关闭浮层取消在途搜索并丢弃迟到响应 |
+| RPC 超时 | 精确/详情统一 35 秒（sidecar 单次上限 30 秒，先返回真实超时原因）；`smartSearch` 130 秒（最坏粗筛 35s + 精筛 25s + 本地候选/补搜/扩段 10s×3）；失败显示错误可重试，关闭浮层取消在途搜索并丢弃迟到响应 |
 
 #### 大模型模糊搜索（可选显式开启）
 
 - **不改变默认路径**：默认关闭，关闭时仍走精确 `search`；TUI/CLI 完全不受影响。
-- **两段式、最多 2 次模型调用**：
-  1. 查询理解：只发送用户查询与当前日期，要求严格 JSON（≤8 个原文短关键词、≤3 条改写、可选 `since/until`），保留数字/英文原写法，超时 15s；
-  2. 本地粗召回：Worker 用现有旁路索引做多词 OR（兼容 1–2 字短词 FTS 与 trigram FTS），可选时间/类型过滤，
-     默认每会话最多 2 条（候选不足时放宽到 4 条），0 命中词按空白/标点与本地中文分词拆分补位，最多 24 条候选、
-     每段压缩为 ≤280 字，不新增索引字段、不写源库；
-  3. 精筛：只发送原始查询与受预算约束的候选片段（总 prompt ≤8000 字符），要求返回候选序号与短理由，
-     最多 20 条，超时 25s。
+- **两次模型调用**（智能模式需按 Enter 或点击「搜索」按钮手动提交，不在输入停顿时发请求）：
+  1. 本地确定性拆词（不调模型）：从自然语言查询提取英文/代码标识、数字与中文分词，过滤虚词去重，最多 16 个词；前 8 个主词 lane 权重 1、其余备选词 lane 权重 0.75；
+  2. 本地宽召回：Worker 用现有旁路索引按主/备选词多路 OR 查询并用 lane 权重×IDF×RRF 融合，兼容 1–2 字短词 FTS 与 trigram FTS；默认每会话最多 2 条（候选不足时放宽到 4 条）、0 命中词拆分兜底，最多 64 条短片段（每段 ≤200 字），可选类型过滤；
+  3. 粗筛（第 1 次模型调用，候选 >16 时）：把最多 64 条短片段（紧凑前缀 + 去重元信息）交给模型只返回最多 16 个候选编号与最多 4 个补搜短词；随后本地补搜最多 8 条，再对入选候选扩展为最多 16 条、每段 ≤900 字的长片段（围绕多命中窗口，只读选中片段）；粗筛 prompt ≤22,000 字符、超时 35s；
+  4. 精筛（第 2 次模型调用）：把扩展后的片段交给模型排序，最多 20 条、带 ≤24 字短理由，精筛 prompt ≤18,000 字符、超时 25s；单次查询累计 prompt ≤45,000 字符。
+     宽召回候选本来 ≤16 条时跳过粗筛，只做 1 次精筛。
 - **模型选择**：插件设置固定覆盖（`smart-model` 全局 Store，重启保留）> 当前会话 `Composer.Model()` >
   服务端 `ctx.model.default()`；只继承 provider/model id，不继承 reasoning 档位。GUI 浮层智能模式也有紧凑模型下拉，
   切换后自动重跑当前查询。模型不可用/未返回时显式报错，不静默换模型。
-- **缓存与失败语义**：查询理解与完整成功结果各有短 TTL LRU 缓存（10 分钟 / 5 分钟，不缓存降级结果）；
-  查询理解失败/超时/非法 JSON → `llm_failed` 显式报错；精筛失败/非法 JSON → `degraded=true` 返回本地候选并明确标注；
+- **缓存与失败语义**：完整成功结果有短 TTL LRU 缓存（5 分钟，不缓存降级结果）；
+  粗筛/精筛失败、超时或非法 JSON → `degraded=true` 返回本地候选并明确标注；模型不可用 → `model_unavailable`；
   索引未就绪/损坏 → `not_ready` / `index_error`；合法空结果给出明确原因。
 - **边界**：不把整库或全量正文发给模型，不使用 opencode-mem/向量插件，不做本地向量推理；
-  单次最多 2 次模型调用、候选与 prompt 长度均受硬上限约束。删除 `/path/to/index.db` 可随时重建索引，无需迁移。
+  单次最多 2 次模型调用、64 条宽召回候选、16 条×900 字精读片段，各阶段与累计 prompt 长度均受硬上限约束。删除 `/path/to/index.db` 可随时重建索引，无需迁移。
 
 ### 详情栏
 
@@ -255,7 +255,7 @@ pnpm install      # 只有开发依赖；运行时依赖为 0（TUI 源码直载
 | --- | --- | --- |
 | L0 精确 | FTS5 trigram（≥3 字符）；1–2 字走短词 FTS 索引（`segment_short_fts`） | 已实现 |
 | L1 排序 | BM25 + 段/会话 RRF(k=60) | 已实现 |
-| L2 智能模糊（可选） | 宿主模型查询理解 → 本地多词 OR 粗召回（`smartCandidates`）→ 宿主模型精筛 | 已实现（`smartSearch`，默认关闭；最多 2 次模型调用） |
+| L2 智能模糊（可选） | 本地确定性拆词 → 本地多路宽召回（`smartCandidates`）→ 模型粗筛/补搜 → 本地扩段（`smartExpand`）→ 模型精筛 | 已实现（`smartSearch`，默认关闭；最多 2 次模型调用；Enter/搜索按钮提交） |
 | L3 向量语义 | `opencode-mem` / 向量插件 | **未实现**（不设为必需依赖） |
 
 ### RPC
@@ -265,10 +265,12 @@ Node sidecar（`plugin/worker.mjs`）执行确定性索引操作。GUI 与 TUI �
 `Server.RpcAsync("opencode-fine.search", method, input)` 调用并解包 `{ output }` 响应。
 
 - 精确 `search`：完全不变，参数 `query / limit / offset / includeReasoning / includeTools / snippetLimit`。
-- 智能 `smartSearch`：在 server 插件内做两段式模型编排（`plugin/smart.ts` + `plugin/index.ts`），
+- 智能 `smartSearch`：在 server 插件内做两次模型调用编排（`plugin/smart.ts` + `plugin/index.ts`），
   输入额外支持可选 `model: { providerID, id, variant? }`；输出 `mode / query / terms / rewritten / candidates /
-  modelUsed / degraded / reason / items`，错误类型 `model_unavailable / llm_failed / not_ready / index_error`。
-  sidecar 新方法 `smartCandidates` 只做确定性 SQLite 候选召回（多词 OR、时间过滤、默认每会话最多 2 条/不足时补齐到 4 条、0 命中词拆分兜底、片段截断）。
+  modelUsed / degraded / reason / items`（`rewritten` 保留字段恒为空数组），错误类型
+  `model_unavailable / llm_failed / not_ready / index_error`。
+  sidecar 方法 `smartCandidates` 做多 lane/时间过滤/每会话上限与 64 条短片段召回（≤200 字），
+  `smartExpand` 只读选中片段生成 ≤16 条 × ≤900 字精读片段。
 
 ---
 
@@ -324,7 +326,7 @@ bin/oc-search          CLI 启动器（sh）
 bin/oc-search.mjs      CLI 实现
 lib/                   抽取 / 索引 / 同步 / 检索 / 摘要核心
 plugin/index.ts        server 插件：RPC 注册、事件同步、智能搜索模型编排
-plugin/smart.ts        智能模糊检索纯逻辑（提示词预算、JSON 校验、两段式编排）
+plugin/smart.ts        智能模糊检索纯逻辑（本地拆词、提示词预算、JSON 校验、两次调用编排）
 plugin/gui/            Psychoscript Desktop GUI（plugin.toml + init.ts 控制器 + model.ts 纯逻辑 + types.ts + view-*.ts 渲染）
 plugin/tui.tsx         TUI 入口：路由页、键位、斜杠命令
 plugin/tui-page.tsx    TUI 路由页
@@ -343,7 +345,7 @@ docs/                  方案、交接与实现记录
 pnpm lint            # oxlint（0 告警基线）
 pnpm typecheck       # tsc --noEmit（覆盖 plugin 根下的 ts/tsx）
 pnpm typecheck:gui   # Psychoscript GUI 单独类型检查（plugin/gui/tsconfig.json）
-pnpm test            # node --test，163 项
+pnpm test            # node --test，167 项
 ```
 
 运行时依赖为 0；`devDependencies` 只用于类型与 lint。Psychoscript GUI 零构建（`plugin/gui/` 源文件

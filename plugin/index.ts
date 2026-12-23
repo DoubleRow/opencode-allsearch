@@ -24,23 +24,22 @@ import { acquireSidecar, releaseSidecar, SidecarError } from "./sidecar.ts";
 import {
   SMART_CANDIDATE_CHARS,
   SMART_CANDIDATE_LIMIT,
+  SMART_DETAIL_CANDIDATE_CHARS,
+  SMART_FOLLOWUP_CANDIDATE_LIMIT,
   SMART_MAX_PER_SESSION,
   SMART_MAX_PER_SESSION_OVERFLOW,
   SmartSearchError,
   executeSmartSearch,
   normalizeSmartSearchInput,
+  planExcerptTerms,
   type SmartCache,
   type SmartCandidateResult,
-  type SmartPlan,
 } from "./smart.ts";
 
-/** 查询理解缓存：同词同模型短时复用，避免重复第一跳。 */
-const SMART_PLAN_CACHE_TTL_MS = 10 * 60_000;
-const SMART_PLAN_CACHE_MAX = 64;
 /** 完整结果缓存：仅缓存未降级的成功结果。 */
 const SMART_RESULT_CACHE_TTL_MS = 5 * 60_000;
 const SMART_RESULT_CACHE_MAX = 32;
-const SMART_CANDIDATES_CALL_TIMEOUT_MS = 20_000;
+const SMART_CANDIDATES_CALL_TIMEOUT_MS = 10_000;
 
 /** sync 可能触发整轮重建（本机实测 21k 段 ~27s），放宽到 5 分钟。 */
 const SYNC_CALL_TIMEOUT_MS = 300_000;
@@ -271,10 +270,6 @@ export default Plugin.define({
   async setup(ctx) {
     const shared = acquireSidecar();
     const sidecar = shared.sidecar;
-    const planCache = new TtlLruCache<SmartPlan>(
-      SMART_PLAN_CACHE_MAX,
-      SMART_PLAN_CACHE_TTL_MS,
-    );
     const resultCache = new TtlLruCache<SmartSearchOutput>(
       SMART_RESULT_CACHE_MAX,
       SMART_RESULT_CACHE_TTL_MS,
@@ -355,6 +350,25 @@ export default Plugin.define({
 
       smartSearch: async (input, context) => {
         const params = normalizeSmartSearchInput(input);
+        const callSmartSidecar = async (
+          method: string,
+          payload: Record<string, unknown>,
+          signal?: AbortSignal,
+        ): Promise<SmartCandidateResult> => {
+          try {
+            return await sidecar.call<SmartCandidateResult>(method, payload, signal, {
+              timeoutMs: SMART_CANDIDATES_CALL_TIMEOUT_MS,
+            });
+          } catch (error) {
+            if (isAbortedLike(error)) {
+              throw new SmartSearchError("aborted", messageOf(error));
+            }
+            if (isNotReady(error)) {
+              throw new SmartSearchError("not_ready", messageOf(error));
+            }
+            throw new SmartSearchError("index_error", messageOf(error));
+          }
+        };
         try {
           return await executeSmartSearch(
             params,
@@ -362,35 +376,48 @@ export default Plugin.define({
               resolveModel: (requested) => resolveSmartModel(ctx, requested),
               generateText: (model, prompt, timeoutMs, signal) =>
                 generateSmartText(ctx, model, prompt, timeoutMs, signal),
-              fetchCandidates: async (plan, searchParams, signal) => {
-                try {
-                  return await sidecar.call<SmartCandidateResult>(
-                    "smartCandidates",
-                    {
-                      terms: plan.terms,
-                      limit: SMART_CANDIDATE_LIMIT,
-                      maxPerSession: SMART_MAX_PER_SESSION,
-                      overflowMaxPerSession: SMART_MAX_PER_SESSION_OVERFLOW,
-                      maxChars: SMART_CANDIDATE_CHARS,
-                      since: plan.since,
-                      until: plan.until,
-                      includeReasoning: searchParams.includeReasoning,
-                      includeTools: searchParams.includeTools,
-                    },
-                    signal,
-                    { timeoutMs: SMART_CANDIDATES_CALL_TIMEOUT_MS },
-                  );
-                } catch (error) {
-                  if (isAbortedLike(error)) {
-                    throw new SmartSearchError("aborted", messageOf(error));
-                  }
-                  if (isNotReady(error)) {
-                    throw new SmartSearchError("not_ready", messageOf(error));
-                  }
-                  throw new SmartSearchError("index_error", messageOf(error));
-                }
-              },
-              planCache,
+              fetchCandidates: async (plan, searchParams, signal) =>
+                callSmartSidecar(
+                  "smartCandidates",
+                  {
+                    terms: plan.terms,
+                    lanes: plan.lanes,
+                    limit: SMART_CANDIDATE_LIMIT,
+                    maxPerSession: SMART_MAX_PER_SESSION,
+                    overflowMaxPerSession: SMART_MAX_PER_SESSION_OVERFLOW,
+                    maxChars: SMART_CANDIDATE_CHARS,
+                    includeReasoning: searchParams.includeReasoning,
+                    includeTools: searchParams.includeTools,
+                  },
+                  signal,
+                ),
+              fetchFollowup: async (_plan, missingTerms, searchParams, signal) =>
+                callSmartSidecar(
+                  "smartCandidates",
+                  {
+                    terms: missingTerms,
+                    lanes: [{ terms: missingTerms, weight: 1 }],
+                    limit: SMART_FOLLOWUP_CANDIDATE_LIMIT,
+                    maxPerSession: SMART_MAX_PER_SESSION,
+                    overflowMaxPerSession: SMART_MAX_PER_SESSION,
+                    maxChars: SMART_CANDIDATE_CHARS,
+                    includeReasoning: searchParams.includeReasoning,
+                    includeTools: searchParams.includeTools,
+                  },
+                  signal,
+                ),
+              expandCandidates: async (candidates, plan, _searchParams, signal) =>
+                callSmartSidecar(
+                  "smartExpand",
+                  {
+                    items: candidates.map((candidate) => ({
+                      segmentId: candidate.segmentId,
+                    })),
+                    terms: planExcerptTerms(plan),
+                    maxChars: SMART_DETAIL_CANDIDATE_CHARS,
+                  },
+                  signal,
+                ),
               resultCache,
             },
             context.signal,
