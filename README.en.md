@@ -3,9 +3,9 @@
 [English](./README.en.md) | [简体中文](./README.md)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](#changelog--license)
-![Version](https://img.shields.io/badge/version-1.4.0-blue)
+![Version](https://img.shields.io/badge/version-1.5.0-blue)
 ![OpenCode](https://img.shields.io/badge/OpenCode-2.6.7-2f6fed)
-![Tests](https://img.shields.io/badge/tests-174%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-176%20passing-brightgreen)
 ![Runtime deps](https://img.shields.io/badge/runtime%20deps-0-lightgrey)
 
 > **Human-first all-session search for OpenCode.** Search every past conversation — prompts,
@@ -119,12 +119,12 @@ Requirements: Node ≥ 22.5 (built-in `node:sqlite`), pnpm (development), OpenCo
 
 ### npm package (not yet published)
 
-`opencode-allsearch@1.4.0` is **not published to the npm registry yet** (currently HTTP 404).
+`opencode-allsearch@1.5.0` is **not published to the npm registry yet** (currently HTTP 404).
 The package configuration is ready and zero-runtime-dependency, but until it is published please
 use the local checkout below. After publication, the intended usage is:
 
 ```bash
-opencode plugin add opencode-allsearch@1.4.0
+opencode plugin add opencode-allsearch@1.5.0
 ```
 
 Or add the package name to your OpenCode config:
@@ -365,7 +365,7 @@ docs/                     design notes, handoffs, implementation records
 pnpm lint            # oxlint (0 warnings baseline)
 pnpm typecheck       # tsc --noEmit (plugin root ts/tsx)
 pnpm typecheck:gui   # Psychoscript GUI typecheck (plugin/gui/tsconfig.json)
-pnpm test            # node --test, 174 tests
+pnpm test            # node --test, 176 tests
 npm pack --dry-run   # inspect the publishable npm package
 ```
 

@@ -1,7 +1,7 @@
 #:schema ../../node_modules/@opencode/plugin/gui-experimental/plugin.schema.json
 id = "opencode-allsearch"
 name = "AllSearch"
-version = "1.4.0"
+version = "1.5.0"
 contract = "1.22"
 entry = "init.ts"
 description = "OpenCode all-session search: human-first Desktop UI + optional LLM fuzzy search"

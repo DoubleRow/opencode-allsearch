@@ -3,9 +3,9 @@
 [English](./README.en.md) | 简体中文
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](#变更记录与许可)
-![Version](https://img.shields.io/badge/version-1.4.0-blue)
+![Version](https://img.shields.io/badge/version-1.5.0-blue)
 ![OpenCode](https://img.shields.io/badge/OpenCode-2.6.7-2f6fed)
-![Tests](https://img.shields.io/badge/tests-174%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-176%20passing-brightgreen)
 ![Runtime deps](https://img.shields.io/badge/runtime%20deps-0-lightgrey)
 
 > **以人为本的 OpenCode 全会话搜索。** 搜遍过去每一段对话——用户提问、助手回复、思考过程与工具
@@ -98,11 +98,11 @@ AllSearch 的设计核心是**让人保持在自己的操作流里**，而不是
 
 ### npm 包（尚未发布）
 
-`opencode-allsearch@1.4.0` 目前**尚未发布到 npm registry**（查询返回 HTTP 404）。包配置已就绪、
+`opencode-allsearch@1.5.0` 目前**尚未发布到 npm registry**（查询返回 HTTP 404）。包配置已就绪、
 运行时零依赖，但发布前请直接使用下方「本地检出」；发布后的目标用法为：
 
 ```bash
-opencode plugin add opencode-allsearch@1.4.0
+opencode plugin add opencode-allsearch@1.5.0
 ```
 
 发布后也可在 OpenCode 配置中写入包名：
@@ -330,7 +330,7 @@ docs/                  方案、交接与实现记录
 pnpm lint            # oxlint（0 告警基线）
 pnpm typecheck       # tsc --noEmit（覆盖 plugin 根下的 ts/tsx）
 pnpm typecheck:gui   # Psychoscript GUI 单独类型检查（plugin/gui/tsconfig.json）
-pnpm test            # node --test，174 项
+pnpm test            # node --test，176 项
 npm pack --dry-run   # 检查将发布的 npm 包内容
 ```
 

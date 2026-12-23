@@ -1,6 +1,6 @@
 {
   "name": "opencode-allsearch",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "OpenCode all-session search: human-first Desktop GUI + TUI over a local FTS5 index, with optional LLM fuzzy search.",
   "type": "module",
   "packageManager": "pnpm@12.11.2",

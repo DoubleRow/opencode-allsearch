@@ -50,7 +50,7 @@ lib/index-db.mjs       FTS5 schema / 建库 / 检索 / 回放（含 query 与排
 lib/summary.mjs        会话摘要（本项目 + opencode-mem 记忆合并）
 plugin/                OpenCode 插件（server + GUI + TUI）
 plugin/index.ts        server 插件：RPC 注册、事件同步、智能搜索模型编排
-plugin/smart.ts        智能模糊搜索纯逻辑：提示词预算、JSON 校验、两段式编排
+plugin/smart.ts        智能模糊搜索纯逻辑：猜词/精筛提示词预算、JSON 校验、两次调用编排
 plugin/gui/            Psychoscript Desktop GUI：plugin.toml + init.ts + model.ts + view-*.ts（零构建）
 plugin/tui.tsx         TUI 入口（tui-page.tsx / tui-model.ts / 纯逻辑模型）
 plugin/worker.mjs      Node sidecar（node:sqlite）：同步、RPC 协议与 CLI 分发

@@ -4,6 +4,42 @@
 新增能力走 MINOR，破坏性变更走 MAJOR。每个正式版本发布时同步更新 `package.json` 与 `plugin/package.json`
 的 `version`，并把「未发布」段落切成带日期的版本标题。条目按 `新增 / 变更 / 修复 / 移除 / 性能 / 文档` 归类。
 
+## 1.5.0 — 2026-12-23
+
+智能模糊搜索从「本地拆词 → 模型粗筛/补搜 → 模型精筛」升级为「模型猜词（查询理解）→ 本地索引校验与分组加权 RRF 宽召回 → 本地扩段 → 模型精筛」，保持单查询最多 2 次宿主模型调用，并保留猜词失败回退本地拆词的显式降级语义。
+
+### 新增
+
+- **模型猜词阶段（第 1 次模型调用，超时 20s）**：只发送用户查询与当前日期，要求严格 JSON
+  `intent / must_guess / synonym_guess / alt_queries / hypothetical`（prompt ≤2,000 字符）；
+  兼容 `must` / `synonyms` / `rewrites` 别名，限制数量与长度；失败、超时或非法 JSON 时回退本地拆词并标
+  `degraded=true`，仍继续后续召回与精筛。
+- **索引级猜词校验**：sidecar 对扩展词确定性去重、丢弃与原查询重复词，按索引查询 `df` 丢弃 0 命中词与
+  命中片段超过索引总量 2% 的泛词；`base` 锚点词不参与过滤。新增 `lib/index-db.mjs::smartGroupedCandidates`
+  与 worker `smartCandidates` 分组入口；扩展词全部被过滤时自动退回普通 base 召回。
+- **分组加权 RRF 宽召回**：`base` 权重 2.0、`must_guess` 0.9、`synonym_guess` 0.8、`alt_queries` 0.65
+  （多条均摊）、`hypothetical` 0.45；每组最多取 24 条，按组权重 × RRF(k=60) 融合为 ≤96 条短片段
+  （≤200 字），融合后每会话最多 4 条；保留 1–2 字短词索引、0 命中词拆分兜底、类型/时间过滤。
+- **扩段与精筛升级（第 2 次模型调用，超时 45s）**：`smartExpand` 只读前 24 条并截取 ≤1200 字正文；
+  精筛 prompt 携带猜词意图/高置信词/同义词/关键词改写与扩展片段，≤36,000 字符，单查询累计 ≤45,000 字符，
+  返回 ≤20 条结果与 ≤24 字理由；`rewritten` 展示模型关键词改写；完整未降级结果沿用 5 分钟 TTL LRU 缓存。
+- **压力验证**：使用 9 道固定自然语言题（`B01–B05/B07/B09/B11/B12`）与干净只读索引快照，完整链路
+  （`executeSmartSearch` + 生产分组召回/扩段）连续 5 轮共 45 次冷查询：45/45 正常返回、0 失败，
+  6/45 显式降级（5 次猜词 20s 超时回退本地拆词、1 次精筛 45s 超时降级本地候选）；候选精确召回 25/45、
+  目标会话召回 45/45；最终目标片段 Top1 9/45、Top3 17/45，目标会话 Top1 27/45、Top3 39/45；
+  端到端中位 26.1s、P90 45.4s、最大 60.4s；每查询平均 2.0 次模型调用，prompt 中位 31,208 字符。
+
+### 变更
+
+- `plugin/smart.ts`：移除粗筛/补搜解析与编排，新增 `buildPlannerPrompt`、`parsePlannerResponse`、
+  `buildPlannedSearchPlan`；常量更新为 96 候选、每组 24、融合后每会话 4、24 条×1200 字、猜词 2k/精筛 36k/总计 45k。
+- `plugin/index.ts`：`smartSearch` 改为向 sidecar 转发分组召回（`groups` / `groupCap` / `sessionCap` /
+  `commonRatio`），扩段 `maxChars` 提升到 1200。
+- `plugin/worker.mjs`：`smartCandidates` 支持 `groups` 分组校验与融合路径，兼容原 `terms+lanes` 调用；
+  `smartExpand` 支持 ≤24 条与 ≤1200 字。
+- 文档与中英 README、`docs/plan-smart-search.md`、`AGENTS.md` 同步新链路与预算；版本号 bump 至 `1.5.0`
+  （`package.json`、`plugin/package.json`、`plugin/gui/plugin.toml`）；测试 176 项。
+
 ## 1.4.0 — 2026-12-23
 
 项目更名为 **OpenCode AllSearch**，新增可选的大模型智能模糊搜索，并完成品牌、文档与 npm 包规范化。检索逻辑、索引 schema、片段格式与默认精确搜索路径未变。

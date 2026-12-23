@@ -1,6 +1,6 @@
 {
   "name": "opencode-allsearch",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "OpenCode all-session search plugin: sidecar FTS5 index + Psychoscript Desktop GUI / TUI + optional LLM fuzzy search.",
   "type": "module",
   "license": "MIT",
