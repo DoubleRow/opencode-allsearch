@@ -1781,15 +1781,18 @@ test("GUI：智能模糊开关、模型跟随/固定/默认回退、AI 关键词
   const setting = env.settings.find((entry) => entry.id === "smart-model");
   assert.ok(setting);
   const settingView = {
-    Memo(_key, _version, build) {
-      return build();
+    Memo(key, _version, build) {
+      // 真实宿主 view.Memo 会把返回根节点的 key 覆盖为 memo key。
+      const node = build();
+      return { ...node, props: { ...node.props, key } };
     },
     Handler(callback) {
       return callback;
     },
   };
   const settingNode = setting.render(settingView);
-  assert.equal(settingNode.type, "select");
+  assert.equal(settingNode.props.key, "smart-model-setting");
+  assert.notEqual(settingNode.type, "select");
   const settingSelect = findOne(
     settingNode,
     (node) => node.type === "select" && node.props.key === "smart-model-setting-select",

@@ -1573,7 +1573,9 @@ export default plugin.defineWindow((ctx) => {
 
   ctx.AddTitlebarItem({
     id: "search",
-    alwaysInTitlebar: true,
+    // 不设 alwaysInTitlebar：Desktop 2.6.7 在 Side-Tabs（垂直侧栏）布局下标题栏区域
+    // 的缓存指纹漏掉插件表面版本，常导致图标加载/重载后不出现或时有时无；
+    // 关闭后垂直布局由宿主放到侧栏底部（sidebar.footer 区域版本完整），水平布局仍在标题栏。
     show: () => ({
       icon: "magnifying-glass",
       label: "全文",
@@ -1642,13 +1644,20 @@ export default plugin.defineWindow((ctx) => {
           ? chrome.options
           : buildModelOptionsFromServices();
         // AddSetting 的 render 只画右侧控件；标题/说明由宿主设置行渲染，避免嵌套 settingsList 撑坏布局。
-        return ui.select({
-          key: "smart-model-setting-select",
-          w: 260,
-          value: chrome.value,
-          options,
-          onChange: (event) => setSmartModel(String(event.value ?? "")),
-        });
+        // view.Memo 会把返回的根节点 key 改成 memo key；必须包一层容器，
+        // 否则 select 的 key 被覆盖，下拉菜单找不到 `<key>-trigger` 锚点而无法展开。
+        return ui.row(
+          { key: "smart-model-setting-control", align: "center" },
+          [
+            ui.select({
+              key: "smart-model-setting-select",
+              w: 260,
+              value: chrome.value,
+              options,
+              onChange: (event) => setSmartModel(String(event.value ?? "")),
+            }),
+          ],
+        );
       });
     },
   });

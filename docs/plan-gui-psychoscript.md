@@ -49,8 +49,7 @@ tests/
 └── gui-runtime.test.mjs       宿主模拟驱动 init.ts 的交互（6 项）
 ```
 
-- **入口**：`AddTitlebarItem`（id `search`，`alwaysInTitlebar: true`，magnifying-glass /
-  「全文」）、`AddCommand`（id `search`，bind `mod+shift+g`；id `status` 自检）。
+- **入口**：`AddTitlebarItem`（id `search`，magnifying-glass /「全文」；Top-Tabs 在标题栏，Side-Tabs/侧栏布局在侧栏底部，规避 2.6.7 垂直布局标题栏缓存不刷新导致的图标消失）、`AddCommand`（id `search`，bind `mod+shift+g`；id `status` 自检）。
 - **浮层**：`AddSlot({ id:"search-overlay", at:"window.overlay" })`；`ui.frame` 卡片用 `pin`
   计算落位（`overlayLayout`：最宽 720、避让右侧详情栏、`cardTop` 随窗口高收缩、
   `chromeHeight` 按筛选条是否换行计算 `listMaxHeight`）；透明遮罩 `pin.right = 面板宽度`，

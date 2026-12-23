@@ -58,6 +58,10 @@
   热重载发现签名变化或旧共享实例缺少签名时自动丢弃旧进程并重建；sidecar 收到 `unknown_method` 时也会重启并重试一次。
 - 修复 Settings › Plugins 中「大模型模糊搜索所用模型」设置项嵌套 `ui.settingsList`/`ui.settingsRow`
   导致卡片撑坏、标题竖排的问题：`AddSetting.render` 只返回下拉控件，标题与说明由宿主设置行渲染。
+- 修复设置页模型下拉点击无反应/无法修改模型：`view.Memo` 会把返回的根节点 key 覆盖为 memo key，
+  原先 `ui.select` 作为根节点导致 `<key>-trigger` 锚点丢失；改为外包 `ui.row` 容器，保留 select 的 key。
+- 修复搜索图标在 Side-Tabs/侧栏布局下时有时无：宿主 2.6.7 的垂直布局标题栏区域缓存未纳入插件表面版本，
+  移除 `alwaysInTitlebar` 后由宿主改放到侧栏底部（该区域版本完整）；Top-Tabs 布局仍在标题栏。
 
 ### 文档
 

@@ -137,7 +137,7 @@ pnpm install      # 只有开发依赖；运行时依赖为 0（TUI 源码直载
 
 ### 入口
 
-- 标题栏右侧**蓝色放大镜图标按钮**（`AddTitlebarItem`，`alwaysInTitlebar: true`；宿主将标题栏项渲染为纯图标，悬停提示「全文检索（Ctrl/Cmd+Shift+G）」）
+- 标题栏右侧**蓝色放大镜图标按钮**（`AddTitlebarItem`；宿主将标题栏项渲染为纯图标，悬停提示「全文检索（Ctrl/Cmd+Shift+G）」）；Top-Tabs 布局固定在标题栏，Side-Tabs/侧栏布局由宿主放到侧栏底部
 - 命令面板：**全文检索：搜索全部会话**（`Ctrl/Cmd+Shift+G`）
 
 ### 交互
