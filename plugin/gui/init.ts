@@ -1571,18 +1571,30 @@ export default plugin.defineWindow((ctx) => {
       ),
   });
 
-  ctx.AddTitlebarItem({
-    id: "search",
-    // 不设 alwaysInTitlebar：Desktop 2.6.7 在 Side-Tabs（垂直侧栏）布局下标题栏区域
-    // 的缓存指纹漏掉插件表面版本，常导致图标加载/重载后不出现或时有时无；
-    // 关闭后垂直布局由宿主放到侧栏底部（sidebar.footer 区域版本完整），水平布局仍在标题栏。
-    show: () => ({
-      icon: "magnifying-glass",
-      label: "全文",
-      title: "全文检索（Ctrl/Cmd+Shift+G）",
-      pressed: state.open,
-    }),
-    run: toggleOverlay,
+  // 入口放在会话顶部标题行动作区（session.header），与原生查找/上下文/详情按钮同排；
+  // 不使用 AddTitlebarItem：Desktop 2.6.7 垂直布局标题栏缓存指纹漏掉插件表面版本，
+  // 会导致图标加载/重载后消失。
+  ctx.AddSlot({
+    id: "search-header",
+    at: "session.header",
+    order: 5,
+    render: (view) => {
+      const version = [repaint.Version(), state.open ? 1 : 0].join("|");
+      return view.Memo("search-header", version, () =>
+        ui.row({ key: "search-header-action", align: "center" }, [
+          ui.iconButton({
+            key: "search-header-button",
+            icon: "magnifying-glass",
+            label: "全文检索",
+            help: "全文检索全部会话（Ctrl/Cmd+Shift+G）",
+            variant: "ghost",
+            size: "small",
+            pressed: state.open,
+            onPress: toggleOverlay,
+          }),
+        ]),
+      );
+    },
   });
 
   ctx.AddCommand({

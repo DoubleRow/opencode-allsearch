@@ -49,7 +49,7 @@ tests/
 └── gui-runtime.test.mjs       宿主模拟驱动 init.ts 的交互（6 项）
 ```
 
-- **入口**：`AddTitlebarItem`（id `search`，magnifying-glass /「全文」；Top-Tabs 在标题栏，Side-Tabs/侧栏布局在侧栏底部，规避 2.6.7 垂直布局标题栏缓存不刷新导致的图标消失）、`AddCommand`（id `search`，bind `mod+shift+g`；id `status` 自检）。
+- **入口**：`AddSlot`（id `search-header`，at `session.header`，order 5，magnifying-glass 图标按钮，悬停提示「全文检索全部会话（Ctrl/Cmd+Shift+G）」）、`AddCommand`（id `search`，bind `mod+shift+g`；id `status` 自检）。会话顶部动作区带 `header_surfaces_version` 与槽位版本，避免桌面端 2.6.7 垂直布局标题栏缓存不刷新导致的图标时有时无。
 - **浮层**：`AddSlot({ id:"search-overlay", at:"window.overlay" })`；`ui.frame` 卡片用 `pin`
   计算落位（`overlayLayout`：最宽 720、避让右侧详情栏、`cardTop` 随窗口高收缩、
   `chromeHeight` 按筛选条是否换行计算 `listMaxHeight`）；透明遮罩 `pin.right = 面板宽度`，
@@ -128,7 +128,7 @@ pnpm test            → tests 135 / pass 135 / fail 0
 
 1. 完全退出重启 Desktop，在 Settings > Extensions > Plugins 重新确认本地插件信任/授权
    （依赖与 `plugin/gui/*` 已变更）；确认无旧导出告警。
-2. 标题栏右侧出现蓝色放大镜图标按钮（悬停提示 `全文检索（Ctrl/Cmd+Shift+G）`）；命令
+2. 会话顶部标题行动作区出现放大镜图标按钮（悬停提示 `全文检索全部会话（Ctrl/Cmd+Shift+G）`）；命令
    面板可搜「全文检索：搜索全部会话」；`Ctrl/Cmd+Shift+G` 打开浮层，主界面不变暗、输入框
    立即获得焦点；已有查询时自动全选。
 3. 输入「连接池」出结果；改词瞬间旧结果消失并显示加载中，加载期间按 `Enter` 不会打开旧

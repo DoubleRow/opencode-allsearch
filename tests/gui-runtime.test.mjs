@@ -19,6 +19,7 @@ const ui = {
   text: (content, props) => ({ type: "text", content: String(content ?? ""), props: props || {}, children: [] }),
   rich: (items, props) => ({ type: "rich", items: items || [], props: props || {}, children: [] }),
   icon: (name, props) => ({ type: "icon", props: { ...(props || {}), name }, children: [] }),
+  iconButton: (props) => ({ type: "iconButton", props: props || {}, children: [] }),
   button: (props) => ({ type: "button", props: props || {}, children: [] }),
   badge: (props) => ({ type: "badge", props: props || {}, children: [] }),
   segmented: (props) => ({ type: "segmented", props: props || {}, children: [] }),
@@ -508,11 +509,26 @@ function createEnv(rpcHandler) {
   setupWindow(ctx);
 
   const overlaySlot = slots.find((slot) => slot.at === "window.overlay");
+  const headerSlot = slots.find((slot) => slot.at === "session.header");
   const detailPanel = panels.find((panel) => panel.id === "detail");
-  const titlebar = titlebars.find((item) => item.id === "search");
   const searchCommand = commands.find((command) => command.id === "search");
   const statusCommand = commands.find((command) => command.id === "status");
-  assert.ok(overlaySlot && detailPanel && titlebar && searchCommand && statusCommand);
+  assert.ok(overlaySlot && headerSlot && detailPanel && searchCommand && statusCommand);
+  assert.equal(titlebars.some((item) => item.id === "search"), false);
+
+  const renderHeader = (props = {}) =>
+    headerSlot.render(view, {
+      sessionId: "ses_a",
+      directory: "/work/alpha",
+      active: true,
+      compact: false,
+      ...props,
+    });
+  const headerButton = () =>
+    findOne(
+      renderHeader(),
+      (node) => node.type === "iconButton" && node.props.key === "search-header-button",
+    );
 
   return {
     ctx,
@@ -538,6 +554,7 @@ function createEnv(rpcHandler) {
     panelState(panelId, sessionId = routedId) {
       return Layout.PanelState(panelId, sessionId);
     },
+    renderHeader,
     renderOverlay(props = { width: 1200, height: 800 }) {
       return overlaySlot.render(view, props);
     },
@@ -553,10 +570,10 @@ function createEnv(rpcHandler) {
       });
     },
     openOverlay() {
-      titlebar.run();
+      headerButton().props.onPress({ kind: "press" });
     },
     closeOverlay() {
-      if (titlebar.run) titlebar.run();
+      if (headerButton().props.pressed) headerButton().props.onPress({ kind: "press" });
     },
   };
 }
