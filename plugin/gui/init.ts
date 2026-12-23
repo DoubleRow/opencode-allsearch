@@ -1582,12 +1582,12 @@ export default plugin.defineWindow((ctx) => {
       const version = [repaint.Version(), state.open ? 1 : 0].join("|");
       return view.Memo("search-header", version, () =>
         ui.row({ key: "search-header-action", align: "center" }, [
-          ui.iconButton({
+          ui.button({
             key: "search-header-button",
-            icon: "magnifying-glass",
-            label: "全文检索",
+            text: "全文",
+            icon: "glasses",
             help: "全文检索全部会话（Ctrl/Cmd+Shift+G）",
-            variant: "ghost",
+            variant: state.open ? "ghost" : "ghost-muted",
             size: "small",
             pressed: state.open,
             onPress: toggleOverlay,

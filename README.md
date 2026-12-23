@@ -137,7 +137,7 @@ pnpm install      # 只有开发依赖；运行时依赖为 0（TUI 源码直载
 
 ### 入口
 
-- 会话顶部标题行动作区（`AddSlot` `session.header`，位于原生查找右侧、上下文/详情按钮附近）**放大镜图标按钮**（悬停提示「全文检索全部会话（Ctrl/Cmd+Shift+G）」）
+- 会话顶部标题行动作区（`AddSlot` `session.header`，位于原生查找右侧、上下文/详情按钮附近）**`glasses` 眼镜图标 +「全文」文字按钮**（沿用旧 GUI 样式，悬停提示「全文检索全部会话（Ctrl/Cmd+Shift+G）」）
 - 命令面板：**全文检索：搜索全部会话**（`Ctrl/Cmd+Shift+G`）
 
 ### 交互

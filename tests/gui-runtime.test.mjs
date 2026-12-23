@@ -524,11 +524,15 @@ function createEnv(rpcHandler) {
       compact: false,
       ...props,
     });
-  const headerButton = () =>
-    findOne(
+  const headerButton = () => {
+    const button = findOne(
       renderHeader(),
-      (node) => node.type === "iconButton" && node.props.key === "search-header-button",
+      (node) => node.type === "button" && node.props.key === "search-header-button",
     );
+    assert.equal(button.props.icon, "glasses");
+    assert.equal(button.props.text, "全文");
+    return button;
+  };
 
   return {
     ctx,

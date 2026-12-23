@@ -61,7 +61,8 @@
 - 修复设置页模型下拉点击无反应/无法修改模型：`view.Memo` 会把返回的根节点 key 覆盖为 memo key，
   原先 `ui.select` 作为根节点导致 `<key>-trigger` 锚点丢失；改为外包 `ui.row` 容器，保留 select 的 key。
 - 修复搜索图标在 Side-Tabs/侧栏布局下时有时无：宿主 2.6.7 的垂直布局标题栏区域缓存未纳入插件表面版本；
-  改为 `AddSlot` `session.header`（会话顶部标题行动作区，槽位与 header 版本完整），并移除 `AddTitlebarItem`。
+  改为 `AddSlot` `session.header`（会话顶部标题行动作区，槽位与 header 版本完整），并移除 `AddTitlebarItem`；
+  入口样式恢复旧 GUI 的 `glasses` 眼镜图标 +「全文」文字按钮。
 
 ### 文档
 
