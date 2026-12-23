@@ -384,3 +384,31 @@ test("worker --serve 分发 smartCandidates，队列与现有 search 互不破�
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("smartCandidates 时间/类型过滤下推到 LIMIT 之前，旧时间段命中不被新片段挤出", () =>
+  withIndex((db) => {
+    addSession(db, "ses_new", "新会话", 9000);
+    addSession(db, "ses_old", "旧会话", 1000);
+    // 先写入超过 perTermLimit(500) 条新片段，再写一条旧片段：过滤若在 LIMIT 之后会漏掉旧命中。
+    addMessage(db, {
+      id: "msg_new_bulk",
+      sessionId: "ses_new",
+      time: 9000,
+      segments: Array.from({ length: 520 }, (_, index) => ({
+        kind: "reasoning",
+        text: `向量 新片段 ${index}`,
+      })),
+    });
+    addMessage(db, {
+      id: "msg_old_one",
+      sessionId: "ses_old",
+      time: 1000,
+      segments: [{ kind: "assistant", text: "向量 旧片段唯一命中" }],
+    });
+    const ranged = smartCandidates(db, ["向量"], { limit: 24, since: 500, until: 1500 });
+    assert.equal(ranged.candidates.length, 1);
+    assert.equal(ranged.candidates[0].sessionId, "ses_old");
+    const noReasoning = smartCandidates(db, ["向量"], { limit: 24, includeReasoning: false });
+    assert.equal(noReasoning.candidates.some((item) => item.sessionId === "ses_old"), true);
+    assert.equal(noReasoning.candidates.some((item) => item.kind === "reasoning"), false);
+  }));

@@ -131,6 +131,10 @@ class TtlLruCache<T> implements SmartCache<T> {
       this.#entries.delete(oldest);
     }
   }
+
+  clear(): void {
+    this.#entries.clear();
+  }
 }
 
 interface SmartServerContext {
@@ -293,22 +297,35 @@ export default Plugin.define({
     }
     let syncTimer: ReturnType<typeof setTimeout> | undefined;
     let syncInFlight = false;
-    const requestSync = () => {
+    let syncPending = false;
+    const requestSync = (delayMs = SYNC_DEBOUNCE_MS) => {
       if (syncTimer) clearTimeout(syncTimer);
       syncTimer = setTimeout(() => {
         syncTimer = undefined;
-        if (syncInFlight) return;
+        if (syncInFlight) {
+          // 在途同步可能早于刚发生的事件开始：记下待同步，结束后再补一轮。
+          syncPending = true;
+          return;
+        }
         syncInFlight = true;
         void sidecar
           .call<unknown>("sync", {}, syncAbort.signal, { timeoutMs: SYNC_CALL_TIMEOUT_MS })
+          .then(() => {
+            // 同步可能写入新片段或换代索引：智能模糊结果缓存必须失效，避免 5 分钟内返回陈旧结果。
+            resultCache.clear();
+          })
           .catch((error: unknown) => {
             // 同步失败不影响检索：保留旧索引，下次事件或搜索时会再试。
             console.error(`[opencode-fine.search] 事件同步失败: ${messageOf(error)}`);
           })
           .finally(() => {
             syncInFlight = false;
+            if (syncPending && !syncAbort.signal.aborted) {
+              syncPending = false;
+              requestSync(0);
+            }
           });
-      }, SYNC_DEBOUNCE_MS);
+      }, delayMs);
       syncTimer.unref?.();
     };
     void (async () => {

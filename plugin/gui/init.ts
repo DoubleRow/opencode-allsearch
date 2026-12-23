@@ -400,16 +400,16 @@ export default plugin.defineWindow((ctx) => {
     let selected = false;
     const attempt = () => {
       if (!state.open || seq !== focusSeq) return;
-      if (!editor.Focused() || (step === 0 && selectAll && !selected)) {
-        if (!editor.Focused()) editor.Focus();
-        if (selectAll && !selected && editor.Focused() && editor.Text().length > 0) {
+      if (!editor.Focused()) editor.Focus();
+      if (editor.Focused()) {
+        if (selectAll && !selected && editor.Text().length > 0) {
           editor.SelectAll();
           selected = true;
         } else if (!selectAll) {
           selected = true;
         }
+        if (!selectAll || selected || editor.Text().length === 0) return;
       }
-      if (editor.Focused() && (!selectAll || selected || editor.Text().length === 0)) return;
       step += 1;
       if (step < delays.length) {
         focusTimer = later(attempt, delays[step]);
@@ -449,7 +449,7 @@ export default plugin.defineWindow((ctx) => {
       sel.query === query &&
       current &&
       current.segmentId === item.segmentId &&
-      state.detailMode === "preview"
+      (state.detailMode === "preview" || state.detailMode === "stream")
     ) {
       return;
     }
@@ -1498,6 +1498,7 @@ export default plugin.defineWindow((ctx) => {
         smart &&
         state.searchState === "ready" &&
         (state.smartTerms.length > 0 ||
+          state.smartRewritten.length > 0 ||
           state.smartReason.length > 0 ||
           state.smartModelLabel.length > 0);
       const geometry = overlayLayout({

@@ -426,12 +426,27 @@ function buildCandidateListPrompt(
   let used = header.length;
   for (let index = 0; index < selected.length; index += 1) {
     const candidate = selected[index];
-    const body = collapse(candidate.snippet, perBody);
-    const line = `${prefixes[index]}${body}`;
-    if (used + line.length + 1 > budget && included.length > 0) break;
-    lines.push(line);
-    used += line.length + 1;
-    included.push({ ...candidate, snippet: body });
+    const prefix = prefixes[index];
+    const remaining = budget - used - 1;
+    if (remaining <= 0) break;
+    // 单条也绝不越过总预算：前缀过长时截断，正文按剩余空间收紧。
+    if (prefix.length >= remaining) {
+      if (included.length > 0) break;
+      const clipped = prefix.slice(0, Math.max(0, remaining - 1));
+      if (!clipped) break;
+      lines.push(clipped);
+      used += clipped.length + 1;
+      included.push({ ...candidate, snippet: "" });
+      break;
+    }
+    const body = collapse(candidate.snippet, Math.max(1, Math.min(perBody, remaining - prefix.length)));
+    const line = `${prefix}${body}`;
+    const finalLine = line.length > remaining ? line.slice(0, remaining) : line;
+    const finalBody =
+      finalLine.length > prefix.length ? body.slice(0, finalLine.length - prefix.length) : "";
+    lines.push(finalLine);
+    used += finalLine.length + 1;
+    included.push({ ...candidate, snippet: finalBody });
   }
   return { prompt: `${header}\n${lines.join("\n")}`, included };
 }
@@ -451,10 +466,11 @@ export function buildCoarsePrompt(
     1,
     Math.min(Number(options.maxResults) || SMART_COARSE_MAX_PICKS, SMART_COARSE_MAX_PICKS),
   );
-  const maxMissing = Math.max(
-    0,
-    Math.min(Number(options.maxMissing) || SMART_COARSE_MAX_MISSING_TERMS, 8),
-  );
+  const rawMaxMissing =
+    options.maxMissing === undefined ? SMART_COARSE_MAX_MISSING_TERMS : Number(options.maxMissing);
+  const maxMissing = Number.isFinite(rawMaxMissing)
+    ? Math.max(0, Math.min(Math.trunc(rawMaxMissing), 8))
+    : SMART_COARSE_MAX_MISSING_TERMS;
   const headerLines = [
     "你是历史会话检索粗筛器，只判断候选片段与用户查询的相关性，不回答用户问题。",
     "只输出一个严格 JSON 对象，不要 Markdown、解释或代码块。",
@@ -465,7 +481,7 @@ export function buildCoarsePrompt(
   return buildCandidateListPrompt(headerLines, candidates, {
     budgetChars: Math.max(1200, Math.min(Number(options.budgetChars) || SMART_COARSE_PROMPT_BUDGET, 22_000)),
     maxCandidateChars: SMART_CANDIDATE_CHARS,
-    maxItems: options.maxCandidates ?? candidates.length,
+    maxItems: Math.min(options.maxCandidates ?? candidates.length, SMART_CANDIDATE_LIMIT),
   });
 }
 
@@ -492,7 +508,10 @@ export function buildRerankPrompt(
     `用户原始查询：${collapse(query, 500)}`,
   ];
   return buildCandidateListPrompt(headerLines, candidates, {
-    budgetChars: Math.max(1200, Math.min(Number(options.budgetChars) || SMART_FINE_PROMPT_BUDGET, 22_000)),
+    budgetChars: Math.max(
+      1200,
+      Math.min(Number(options.budgetChars) || SMART_FINE_PROMPT_BUDGET, SMART_FINE_PROMPT_BUDGET),
+    ),
     maxCandidateChars: Math.max(
       40,
       Math.min(
@@ -500,7 +519,10 @@ export function buildRerankPrompt(
         SMART_DETAIL_CANDIDATE_CHARS,
       ),
     ),
-    maxItems: options.maxCandidates ?? candidates.length,
+    maxItems: Math.min(
+      options.maxCandidates ?? candidates.length,
+      SMART_DETAIL_CANDIDATE_LIMIT,
+    ),
   });
 }
 
@@ -746,6 +768,14 @@ export async function executeSmartSearch(
     reason: "",
     items: [],
   };
+  if (params.offset >= SMART_MAX_RESULTS) {
+    const outOfRange: SmartSearchOutput = {
+      ...base,
+      reason: `结果最多返回 ${SMART_MAX_RESULTS} 条，offset 已超出范围`,
+    };
+    deps.resultCache.set(resultKey, outOfRange);
+    return outOfRange;
+  }
   if (!broad.length) {
     const emptyResult: SmartSearchOutput = {
       ...base,

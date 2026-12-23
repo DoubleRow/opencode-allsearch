@@ -117,7 +117,17 @@ function parseModel(value) {
 
 function sourceHash(input) {
   return createHash("sha256")
-    .update(`${input.firstUser}\n${input.lastAssistant}\n${input.modelKey}\n${PROMPT_VERSION}`)
+    .update(
+      [
+        input.project,
+        input.title,
+        input.firstUser,
+        input.lastAssistant,
+        input.tools,
+        input.modelKey,
+        PROMPT_VERSION,
+      ].join("\n"),
+    )
     .digest("hex");
 }
 
@@ -227,7 +237,17 @@ async function main() {
     process.exit(2);
   }
 
-  const db = openIndex(INDEX_PATH);
+  let db;
+  try {
+    db = opts.dryRun
+      ? openIndex(INDEX_PATH, { create: false, readOnly: true })
+      : openIndex(INDEX_PATH);
+  } catch (error) {
+    process.stderr.write(
+      `无法打开索引 ${INDEX_PATH}: ${error instanceof Error ? error.message : String(error)}\n`,
+    );
+    return 1;
+  }
   const sessions = db
     .prepare("SELECT id, title, directory, time_updated FROM session ORDER BY time_updated DESC")
     .all();
@@ -253,10 +273,12 @@ async function main() {
     }
 
     const project = projectName(session.directory);
+    const title = String(session.title || "").trim() || "(无标题会话)";
+    const tools = toolHint(db, sessionId);
     const firstUser = clip(segmentText(db, sessionId, "user", "ASC"), 1500);
     const lastAssistant = clip(segmentText(db, sessionId, "assistant", "DESC"), 2500);
     const modelKey = opts.model || "default";
-    const hash = sourceHash({ firstUser, lastAssistant, modelKey });
+    const hash = sourceHash({ project, title, firstUser, lastAssistant, tools, modelKey });
 
     if (stored?.sourceHash === hash) {
       skippedHash += 1;
@@ -266,10 +288,10 @@ async function main() {
     candidates.push({
       sessionId,
       project,
-      title: String(session.title || "").trim() || "(无标题会话)",
+      title,
       firstUser: firstUser || "（无用户消息）",
       lastAssistant: lastAssistant || "（无助手正文）",
-      tools: toolHint(db, sessionId),
+      tools,
       modelKey,
       hash,
     });

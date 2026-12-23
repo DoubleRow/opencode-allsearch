@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { extractSegments, fingerprintOf, scrubDataUris } from "../lib/extract.mjs";
+import { extractSegments, fingerprintOf, isDataUri, scrubDataUris } from "../lib/extract.mjs";
 
 const DATA_URI = `data:image/png;base64,${"A".repeat(200)}`;
 
@@ -139,4 +139,16 @@ test("fingerprintOf 对时间或长度变化都敏感", () => {
   assert.equal(fingerprintOf(base), fingerprintOf({ time_updated: 100, data_length: 10 }));
   assert.notEqual(fingerprintOf(base), fingerprintOf({ time_updated: 101, data_length: 10 }));
   assert.notEqual(fingerprintOf(base), fingerprintOf({ time_updated: 100, data_length: 11 }));
+});
+
+test("普通以 data: 开头的正文不被当成 data URI 丢弃", () => {
+  assert.equal(isDataUri("data: 这张表有十万行"), false);
+  assert.equal(isDataUri("Data: 分析结果"), false);
+  assert.equal(isDataUri(DATA_URI), true);
+  const segments = extractSegments({
+    type: "user",
+    data: JSON.stringify({ text: "data: 这张表有十万行" }),
+  });
+  assert.equal(segments.length, 1);
+  assert.match(segments[0].text, /十万行/);
 });

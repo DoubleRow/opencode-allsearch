@@ -9,7 +9,7 @@
  * 只读打开 opencode.db；只写 ~/.local/share/opencode-oc-search/index.db。
  */
 
-import { existsSync, renameSync, rmSync, statSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { spawn } from "node:child_process";
 import { join } from "node:path";
@@ -86,6 +86,100 @@ const DEFER_BACKGROUND_SYNC =
   process.argv[2] === "--serve" || process.argv[2] === "serve";
 let backgroundSyncTimer = null;
 
+/** 进程内/跨进程同步单飞锁：避免 CLI、多宿主与后台隔离子进程同时写/换代索引。 */
+let heldSyncLock = null;
+const SYNC_LOCK_TIMEOUT_MS = 120_000;
+const SYNC_LOCK_STALE_MS = 5 * 60_000;
+function syncLockPath() {
+  return `${INDEX_PATH}.lock`;
+}
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code === "EPERM";
+  }
+}
+function syncLockStale(path) {
+  try {
+    const raw = JSON.parse(readFileSync(path, "utf8"));
+    if (!pidAlive(Number(raw?.pid))) return true;
+  } catch {
+    // 内容损坏时看 mtime 兜底。
+  }
+  try {
+    return Date.now() - statSync(path).mtimeMs > SYNC_LOCK_STALE_MS;
+  } catch {
+    return false;
+  }
+}
+function releaseSyncLock() {
+  if (!heldSyncLock) return;
+  try {
+    rmSync(heldSyncLock, { force: true });
+  } catch {
+    // 清理失败留给陈旧锁检测。
+  }
+  heldSyncLock = null;
+}
+async function acquireSyncLock() {
+  const path = syncLockPath();
+  const started = Date.now();
+  while (true) {
+    try {
+      const fd = openSync(path, "wx", 0o600);
+      writeFileSync(fd, JSON.stringify({ pid: process.pid, at: Date.now() }));
+      closeSync(fd);
+      heldSyncLock = path;
+      return;
+    } catch (error) {
+      if (error?.code !== "EEXIST") {
+        throw new Error(`无法创建同步锁 ${path}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      if (syncLockStale(path)) {
+        try {
+          rmSync(path, { force: true });
+        } catch {
+          // 其他进程先清理了锁。
+        }
+        continue;
+      }
+      if (Date.now() - started > SYNC_LOCK_TIMEOUT_MS) {
+        throw new Error(`等待同步锁超时（${Math.round(SYNC_LOCK_TIMEOUT_MS / 1000)}s）: ${path}`);
+      }
+      await sleep(100);
+    }
+  }
+}
+process.on("exit", releaseSyncLock);
+
+function indexPathIdentity() {
+  try {
+    const stat = statSync(INDEX_PATH);
+    return `${stat.dev}:${stat.ino}`;
+  } catch {
+    return null;
+  }
+}
+/** 索引文件被外部/子进程换代时关掉旧句柄；返回是否发生了重开。 */
+function reconcileIndexIdentity() {
+  const identity = indexPathIdentity();
+  if (!identity) return false;
+  if (indexDb && indexIdentityCache && indexIdentityCache !== identity) {
+    closeIndex();
+    indexIdentityCache = identity;
+    sigCache = { sig: "" };
+    return true;
+  }
+  if (!indexIdentityCache) indexIdentityCache = identity;
+  return false;
+}
+
 function log(message) {
   if (process.env.OC_SEARCH_VERBOSE === "1") {
     process.stderr.write(`${message}\n`);
@@ -122,6 +216,7 @@ function getIndex() {
   if (!indexDb) {
     try {
       indexDb = openIndex(INDEX_PATH);
+      indexIdentityCache = indexPathIdentity();
     } catch (error) {
       throw sourcedError(
         `索引不可用: ${error instanceof Error ? error.message : String(error)}`,
@@ -364,13 +459,13 @@ function writeMessageRow(db, row, idMap, partRows) {
 function readPartRows(source, messageIds) {
   const map = new Map();
   if (!messageIds.length || !hasPartTable(source)) return map;
-  const stmt = source.prepare(
-    `SELECT message_id, ordinal, type, data
-     FROM session_part WHERE message_id IN (${messageIds.map(() => "?").join(", ")})
-     ORDER BY message_id, ordinal`,
-  );
   for (let offset = 0; offset < messageIds.length; offset += BATCH_SIZE) {
     const batch = messageIds.slice(offset, offset + BATCH_SIZE);
+    const stmt = source.prepare(
+      `SELECT message_id, ordinal, type, data
+       FROM session_part WHERE message_id IN (${batch.map(() => "?").join(", ")})
+       ORDER BY message_id, ordinal`,
+    );
     for (const row of stmt.all(...batch)) {
       const id = String(row.message_id);
       let data = null;
@@ -427,8 +522,16 @@ function skippedSync(db, startedAt) {
 let syncInFlight = null;
 
 export function sync() {
+  if (isolatedSync) return isolatedSync;
   if (syncInFlight) return syncInFlight;
-  syncInFlight = runSync().finally(() => {
+  syncInFlight = (async () => {
+    await acquireSyncLock();
+    try {
+      return await runSync();
+    } finally {
+      releaseSyncLock();
+    }
+  })().finally(() => {
     syncInFlight = null;
   });
   return syncInFlight;
@@ -481,6 +584,7 @@ function runIsolatedSync() {
   const workerPath = process.argv[1];
   if (!DEFER_BACKGROUND_SYNC || !workerPath) return sync();
   if (isolatedSync) return isolatedSync;
+  if (syncInFlight) return syncInFlight;
   const promise = new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [workerPath, "sync", "--json"], {
       env: { ...process.env, OC_SEARCH_VERBOSE: "" },
@@ -503,13 +607,15 @@ function runIsolatedSync() {
     });
     child.on("close", (code) => {
       if (isolatedChild === child) isolatedChild = null;
+      // 子进程可能已增量写入或整体换代：无论成败都对齐句柄身份并丢弃元数据缓存。
+      reconcileIndexIdentity();
+      if (indexDb) invalidateSearchCache(indexDb);
       if (code !== 0) {
         reject(new Error(stderr.trim().slice(-400) || `sync 子进程退出 ${code}`));
         return;
       }
       try {
         const parsed = JSON.parse(stdout);
-        if (indexDb) invalidateSearchCache(indexDb);
         resolve(parsed);
       } catch {
         reject(new Error(`sync 子进程输出不是 JSON: ${stdout.slice(0, 200)}`));
@@ -642,16 +748,6 @@ async function runSync() {
       });
     }
 
-    db.exec("BEGIN");
-    try {
-      for (const row of changedSessions) upsertSession(db, row);
-      for (const id of removedSessions) deleteIndexSession(db, id);
-      db.exec("COMMIT");
-    } catch (error) {
-      db.exec("ROLLBACK");
-      throw error;
-    }
-
     if (removedMessageIds.length) {
       db.exec("BEGIN");
       try {
@@ -696,6 +792,18 @@ async function runSync() {
       }
       log(`同步进度 ${Math.min(offset + SYNC_WRITE_CHUNK, changedMessages.length)}/${changedMessages.length}`);
       await yieldLoop();
+    }
+
+    // 会话水位必须等本轮消息全部写完再更新：若中途被中断/报错，水位保持旧值，
+    // 下一轮同步才会重新识别并补齐尚未写入的消息，避免永久漏段。
+    db.exec("BEGIN");
+    try {
+      for (const row of changedSessions) upsertSession(db, row);
+      for (const id of removedSessions) deleteIndexSession(db, id);
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
     }
 
     const elapsedMs = Date.now() - startedAt;
@@ -749,12 +857,25 @@ async function runSync() {
 async function rebuildIndex(source, sourceState, sig, startedAt, detail) {
   const db = getIndex();
   const prevGen = Number(getMeta(db, "gen")) || 0;
-  const tempPath = `${INDEX_PATH}.new`;
+  const tempPath = `${INDEX_PATH}.new.${process.pid}.${Date.now()}`;
   removeFile(tempPath);
 
   const sourceSessions = readSessionRows(source);
+  const sourceSessionIds = new Set(sourceSessions.map((session) => String(session.id)));
   const aggregates = readSessionAggregates(source);
   const oldSegmentIds = readSegmentIdMap(db);
+  // 重建只重写会话/消息/片段，不能顺手丢掉已回填的 LLM/记忆摘要。
+  let oldSummaries = [];
+  try {
+    oldSummaries = db
+      .prepare(
+        `SELECT session_id, source, project, doing, solved, model, source_hash, updated_at
+         FROM summary`,
+      )
+      .all();
+  } catch {
+    oldSummaries = [];
+  }
   let fresh = null;
   let written = 0;
   let partPathCount = 0;
@@ -809,6 +930,20 @@ async function rebuildIndex(source, sourceState, sig, startedAt, detail) {
           part_max_updated: agg.part_max_updated,
         });
       }
+      for (const row of oldSummaries) {
+        const sessionId = String(row.session_id ?? "");
+        if (!sessionId || !sourceSessionIds.has(sessionId)) continue;
+        saveSummary(fresh, {
+          sessionId,
+          source: String(row.source ?? "llm"),
+          project: String(row.project ?? ""),
+          doing: String(row.doing ?? ""),
+          solved: String(row.solved ?? ""),
+          model: row.model == null ? null : String(row.model),
+          sourceHash: row.source_hash == null ? null : String(row.source_hash),
+          updatedAt: Number(row.updated_at) || Date.now(),
+        });
+      }
       fresh.exec("COMMIT");
     } catch (error) {
       fresh.exec("ROLLBACK");
@@ -820,15 +955,17 @@ async function rebuildIndex(source, sourceState, sig, startedAt, detail) {
       `SELECT id, session_id, type, seq, time_created, time_updated,
               length(data) AS data_length, data
        FROM session_message
-       WHERE session_id = ? AND seq > ?
-       ORDER BY seq
+       WHERE session_id = ?
+         AND (COALESCE(seq, 0) > ? OR (COALESCE(seq, 0) = ? AND id > ?))
+       ORDER BY COALESCE(seq, 0), id
        LIMIT ?`,
     );
     for (const session of sourceSessions) {
       const sessionId = String(session.id);
       let lastSeq = Number.MIN_SAFE_INTEGER;
+      let lastId = "";
       while (true) {
-        const batch = pageStmt.all(sessionId, lastSeq, BATCH_SIZE);
+        const batch = pageStmt.all(sessionId, lastSeq, lastSeq, lastId, BATCH_SIZE);
         if (!batch.length) break;
         const partRows = readPartRows(source, batch.map((row) => String(row.id)));
         fresh.exec("BEGIN");
@@ -845,7 +982,9 @@ async function rebuildIndex(source, sourceState, sig, startedAt, detail) {
           fresh.exec("ROLLBACK");
           throw error;
         }
-        lastSeq = Number(batch[batch.length - 1].seq) || lastSeq + batch.length;
+        const tail = batch[batch.length - 1];
+        lastSeq = Number(tail.seq) || 0;
+        lastId = String(tail.id);
         log(`重建进度 ${written}`);
         await yieldLoop();
       }
@@ -854,8 +993,14 @@ async function rebuildIndex(source, sourceState, sig, startedAt, detail) {
     const sourceSessionCount = Number(
       source.prepare("SELECT count(*) AS c FROM session_v2").get()?.c,
     ) || 0;
+    // 只统计源库里挂在这些 session_v2 会话下的消息；孤儿 message 行不属于重建范围，
+    // 若计入总数会导致重建校验永远失败。
     const sourceMessageCount = Number(
-      source.prepare("SELECT count(*) AS c FROM session_message").get()?.c,
+      source
+        .prepare(
+          "SELECT count(*) AS c FROM session_message WHERE session_id IN (SELECT id FROM session_v2)",
+        )
+        .get()?.c,
     ) || 0;
     const built = indexCounts(fresh);
     if (built.sessions !== sourceSessionCount || built.messages !== sourceMessageCount) {
@@ -895,10 +1040,6 @@ async function rebuildIndex(source, sourceState, sig, startedAt, detail) {
     // 关闭失败不阻断换代：Linux 上 rename 与句柄无关。
   }
   closeIndex();
-  // 旧索引的 WAL 附属文件必须先清掉，不能让它挂到新文件上。
-  removeFile(`${INDEX_PATH}-wal`);
-  removeFile(`${INDEX_PATH}-shm`);
-
   try {
     renameSync(tempPath, INDEX_PATH);
   } catch (error) {
@@ -907,6 +1048,9 @@ async function rebuildIndex(source, sourceState, sig, startedAt, detail) {
     const message = error instanceof Error ? error.message : String(error);
     throw new Error(`索引换代失败，旧索引保留：${message}`);
   }
+  // rename 成功后再清理旧索引 WAL/SHM（失败路径必须保留它们，不能提前删）。
+  removeFile(`${INDEX_PATH}-wal`);
+  removeFile(`${INDEX_PATH}-shm`);
 
   const swapped = getIndex();
   sigCache = { sig };
@@ -956,28 +1100,16 @@ function removeFile(path) {
 
 /** 首次使用或索引过期时自动同步（只读内存水位，不打开源库）。 */
 async function ensureFresh(options = {}) {
+  // 索引文件被外部进程整体替换（CLI/隔离子进程重建换代）时，旧句柄指向已换走的 inode，
+  // 其 meta 永远与源库一致 → 本进程会一直空转、一直提供陈旧数据。必须放在节流/强制同步之前。
+  if (reconcileIndexIdentity()) lastSyncCheck = 0;
+
   const force = options.force === true;
   if (force) return sync();
 
   const now = Date.now();
   if (now - lastSyncCheck < 1000) return null;
   lastSyncCheck = now;
-
-  // 索引文件被外部进程整体替换（CLI 重建换代）时，旧句柄指向已换走的 inode，
-  // 其 meta 永远与源库一致 → 本进程会一直空转、一直提供陈旧数据。关掉重开。
-  if (existsSync(INDEX_PATH)) {
-    try {
-      const stat = statSync(INDEX_PATH);
-      const identity = `${stat.dev}:${stat.ino}`;
-      if (indexIdentityCache && indexIdentityCache !== identity) {
-        closeIndex();
-        sigCache = { sig: "" };
-      }
-      indexIdentityCache = identity;
-    } catch {
-      // stat 失败交给后续流程报错。
-    }
-  }
 
   // 已有同步在途：不等它（可能几十秒），先用现有索引应答；同步结束后
   // 下一次检查会自然补上增量。
@@ -1579,9 +1711,9 @@ async function serve() {
   async function runRequest(request) {
     try {
       const result = await handleRequest(request);
-      writeRpcResult(request.id, result);
+      writeRpcResult(request?.id ?? null, result);
     } catch (error) {
-      writeRpcError(request.id, error);
+      writeRpcError(request?.id ?? null, error);
     } finally {
       inFlight -= 1;
     }
@@ -1613,6 +1745,11 @@ async function serve() {
       request = JSON.parse(text);
     } catch {
       writeRpcError(null, { code: "bad_json", message: "请求不是合法 JSON" });
+      continue;
+    }
+
+    if (!request || typeof request !== "object" || Array.isArray(request)) {
+      writeRpcError(null, { code: "bad_json", message: "请求必须是 JSON 对象" });
       continue;
     }
 
@@ -1651,6 +1788,11 @@ async function serve() {
     clearTimeout(backgroundSyncTimer);
     backgroundSyncTimer = null;
   }
+  // 关停时先终止并等待隔离同步子进程，避免孤儿进程继续写/换代索引。
+  if (isolatedChild) stopIsolatedChild();
+  if (isolatedSync) {
+    await isolatedSync.catch(() => {});
+  }
   if (syncInFlight) {
     await syncInFlight.catch(() => {});
   }
@@ -1665,6 +1807,7 @@ function closeIndex() {
     // 退出路径上忽略关闭错误。
   }
   indexDb = null;
+  indexIdentityCache = null;
   countsCache = null;
   genCache = null;
   partTableCache = null;
@@ -1693,11 +1836,13 @@ async function main() {
 
 process.on("SIGTERM", () => {
   stopIsolatedChild();
+  releaseSyncLock();
   closeIndex();
   process.exit(0);
 });
 process.on("SIGINT", () => {
   stopIsolatedChild();
+  releaseSyncLock();
   closeIndex();
   process.exit(0);
 });

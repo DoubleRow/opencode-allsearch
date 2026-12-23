@@ -144,7 +144,7 @@ export function renderOverlay(
     );
   } else {
     const listHeight = Math.max(
-      56,
+      24,
       Math.min(geometry.listMaxHeight, list.length * RESULT_ROW_HEIGHT + 8),
     );
     // 键盘导航/新搜索/筛选才滚动（scrollTarget）；悬停只改 active 与选中底色。
@@ -329,7 +329,7 @@ export function renderOverlay(
               }),
               ui.select({
                 key: "smart-model-select",
-                w: 210,
+                w: Math.max(110, Math.min(210, geometry.cardWidth - 96)),
                 value: chrome.value,
                 options: chrome.options,
                 onChange: (event) => actions.setSmartModel(String(event.value ?? "")),

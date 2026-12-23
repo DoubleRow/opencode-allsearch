@@ -5,6 +5,8 @@ import {
   SMART_CANDIDATE_CHARS,
   SMART_CANDIDATE_LIMIT,
   SMART_COARSE_PROMPT_BUDGET,
+  SMART_DETAIL_CANDIDATE_CHARS,
+  SMART_DETAIL_CANDIDATE_LIMIT,
   SMART_COARSE_TIMEOUT_MS,
   SMART_FINE_PROMPT_BUDGET,
   SMART_FINE_TIMEOUT_MS,
@@ -199,12 +201,12 @@ test("粗筛与精筛提示词严格限制上下文预算", () => {
     candidate(index + 1, { snippet: `第${index + 1}条 ${"很长的候选正文".repeat(120)} 连接池` }),
   );
   const built = buildRerankPrompt("连接池怎么解决", candidates, { maxResults: 20 });
-  assert.ok(built.included.length > 0 && built.included.length <= SMART_CANDIDATE_LIMIT);
+  assert.ok(built.included.length > 0 && built.included.length <= SMART_DETAIL_CANDIDATE_LIMIT);
   assert.ok(built.prompt.length <= SMART_RERANK_PROMPT_BUDGET);
   assert.match(built.prompt, /最多 20 条/);
   assert.match(built.prompt, /用户原始查询：连接池怎么解决/);
   for (const item of built.included) {
-    assert.ok(item.snippet.length <= 281);
+    assert.ok(item.snippet.length <= SMART_DETAIL_CANDIDATE_CHARS);
   }
   // 包含的候选必须保持原顺序连续，确保精筛 id 映射回本地候选不错位。
   assert.deepEqual(
@@ -567,4 +569,40 @@ test("失败路径：模型缺失/索引错误/取消显式报错，精筛失败
   assert.equal(emptyPick.degraded, false);
   assert.equal(emptyPick.items.length, 0);
   assert.match(emptyPick.reason, /AI 判断候选片段均不相关/);
+});
+
+test("提示词预算与候选条数在函数内部封死上限（外部传大值也不越界）", () => {
+  const many = Array.from({ length: 80 }, (_, index) =>
+    candidate(index + 1, { title: "长标题".repeat(20), snippet: `候选 ${index} ${"正文".repeat(500)}` }),
+  );
+  const coarse = buildCoarsePrompt("连接池", many, { budgetChars: 999_999, maxCandidates: 999 });
+  assert.equal(coarse.included.length <= SMART_CANDIDATE_LIMIT, true);
+  assert.equal(coarse.prompt.length <= SMART_COARSE_PROMPT_BUDGET, true);
+
+  const fine = buildRerankPrompt("连接池", many, { budgetChars: 999_999, maxCandidates: 999 });
+  assert.equal(fine.included.length <= SMART_DETAIL_CANDIDATE_LIMIT, true);
+  assert.equal(fine.prompt.length <= SMART_FINE_PROMPT_BUDGET, true);
+  for (const item of fine.included) {
+    assert.equal(item.snippet.length <= SMART_DETAIL_CANDIDATE_CHARS, true);
+  }
+});
+
+test("offset 超出最多返回条数时显式说明且不再调用模型", async () => {
+  const resultCache = cache();
+  let generateCalls = 0;
+  const output = await executeSmartSearch(
+    { query: "连接池", limit: 10, offset: 20, includeReasoning: false, includeTools: true },
+    {
+      resolveModel: async () => ({ providerID: "p", id: "m", name: "P/M" }),
+      generateText: async () => {
+        generateCalls += 1;
+        return '{"results":[]}';
+      },
+      fetchCandidates: async () => ({ matched: 1, candidates: [candidate(1)] }),
+      resultCache,
+    },
+  );
+  assert.equal(generateCalls, 0);
+  assert.deepEqual(output.items, []);
+  assert.match(output.reason, /offset/);
 });

@@ -117,6 +117,7 @@ export function FineSearchPage(props: FineSearchPageProps) {
   const [indexReady, setIndexReady] = createSignal(true);
   const [infoLine, setInfoLine] = createSignal("");
   const [errorLine, setErrorLine] = createSignal("");
+  const [actionError, setActionError] = createSignal("");
   const [busy, setBusy] = createSignal(false);
   const [items, setItems] = createSignal<SearchOutputItem[]>([]);
   const [sel, setSel] = createSignal(-1);
@@ -237,25 +238,60 @@ export function FineSearchPage(props: FineSearchPageProps) {
     }
   }
 
+  function clearDetailForNewSearch(): void {
+    summaryLane.begin();
+    readLane.begin();
+    streamLane.begin();
+    expandLane.begin();
+    setSummary(null);
+    setSegment(null);
+    setPreviewState("idle");
+    setPreviewError("");
+    setAnchorSegment(-1);
+    setStreamState("idle");
+    setStreamError("");
+    setStreamItems([]);
+    setStreamOffset(0);
+    setStreamTotal(0);
+    setStreamHasMore(false);
+    setStreamBusy("");
+    setAnchorExpanded(false);
+    setAnchorFullText(null);
+  }
+
   async function runSearch(
     value: string,
     restoreSegmentId: number = -1,
     viewAfter: View | null = null,
   ): Promise<void> {
     const text = value.trim();
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
     setQuery(text);
     setErrorLine("");
-    if (!text) {
-      setItems([]);
-      setInfoLine("");
-      applySelection(-1);
-      return;
-    }
+    setActionError("");
+    setInfoLine("");
+    // 每次输入都先作废旧搜索（含空查询/防抖未触发），防止旧响应或旧定时器回写。
     const mine = searchLane.begin();
     searchController?.abort();
     const controller = new AbortController();
     searchController = controller;
+    if (!text) {
+      setBusy(false);
+      setItems([]);
+      applySelection(-1);
+      setView("preview");
+      clearDetailForNewSearch();
+      return;
+    }
     setBusy(true);
+    // 新查询发起立刻清空旧结果/旧选中/旧预览，loading 期 Enter 不会打开旧命中。
+    setItems([]);
+    applySelection(-1);
+    setView(viewAfter ?? "preview");
+    clearDetailForNewSearch();
     try {
       const result = (await rpc().search(
         {
@@ -263,6 +299,7 @@ export function FineSearchPage(props: FineSearchPageProps) {
           limit: SEARCH_LIMIT,
           includeReasoning: true,
           includeTools: true,
+          snippetLimit: 10,
         },
         { signal: controller.signal },
       )) as { mode: string; candidates: number; items: SearchOutputItem[] };
@@ -280,15 +317,12 @@ export function FineSearchPage(props: FineSearchPageProps) {
       } else {
         selectFirstHit();
       }
-      if (viewAfter === "replay") {
-        setView("replay");
-        const hit = selectedHit();
-        if (hit) void loadStreamInitial(hit);
-      }
+      // viewAfter === "replay" 由选中变化 effect 统一触发回放加载，避免重复请求。
     } catch (error) {
       if (!searchLane.isCurrent(mine) || controller.signal.aborted) return;
       setItems([]);
       applySelection(-1);
+      setInfoLine("");
       setErrorLine(`搜索失败：${errorText(error) || "未知错误"}`);
     } finally {
       if (!controller.signal.aborted && searchLane.isCurrent(mine)) setBusy(false);
@@ -334,7 +368,7 @@ export function FineSearchPage(props: FineSearchPageProps) {
   createEffect(() => {
     const hit = selectedHit();
     if (previewTimer !== undefined) clearTimeout(previewTimer);
-    // 选中一变就作废在途请求：否则防抖窗口内旧响应会落成「新命中 + 旧原文」。
+    // 选中一变就作废在途请求，并立刻清掉旧摘要/旧原文，避免防抖窗口内串台。
     summaryLane.begin();
     readLane.begin();
     if (!hit) {
@@ -344,6 +378,10 @@ export function FineSearchPage(props: FineSearchPageProps) {
       setPreviewError("");
       return;
     }
+    setSummary(null);
+    setSegment(null);
+    setPreviewError("");
+    setPreviewState("loading");
     previewTimer = setTimeout(() => void loadPreview(hit), DEBOUNCE_MS);
   });
 
@@ -354,6 +392,8 @@ export function FineSearchPage(props: FineSearchPageProps) {
       (value) => {
         const next = value.trim();
         if (!next || next === query()) return;
+        // input 的 value 是组件初始化时的非响应式绑定；路由再次带参进来时同步输入框，避免显示旧关键词。
+        if (inputEl) inputEl.value = next;
         void runSearch(next);
       },
       { defer: true },
@@ -500,26 +540,34 @@ export function FineSearchPage(props: FineSearchPageProps) {
     try {
       // 保持搜索页：命中会话在后台标签打开，当前页面与检索现场都不动。
       if (context.ui.tabs.enabled() && context.ui.tabs.open(hit.sessionId)) {
+        setActionError("");
         context.ui.toast.show({
           message: "已在新标签打开会话；Ctrl+Tab 切过去，本页保持不动",
           variant: "info",
         });
         return;
       }
+      setActionError("");
       context.ui.router.navigate({ type: "session", sessionID: hit.sessionId });
     } catch (error) {
-      setErrorLine(`打开会话失败：${errorText(error)}`);
+      setActionError(`打开会话失败：${errorText(error)}`);
     }
   }
 
   async function expandAnchor(): Promise<void> {
     const hit = selectedHit();
     if (!hit || view() !== "replay") return;
+    if (streamState() === "error" && !anchorExpanded()) {
+      // 初始回放加载失败后，Ctrl+J 作为显式重试入口。
+      void loadStreamInitial(hit);
+      return;
+    }
     if (anchorExpanded()) {
       setAnchorExpanded(false);
       return;
     }
     const mine = expandLane.begin();
+    setStreamError("");
     try {
       const result = (await rpc().read({ segmentId: hit.segmentId })) as ReadOutput;
       if (!expandLane.isCurrent(mine)) return;
@@ -735,6 +783,7 @@ export function FineSearchPage(props: FineSearchPageProps) {
 
   const info = createMemo(() => {
     const parts: string[] = [];
+    if (actionError()) parts.push(actionError());
     if (infoLine()) parts.push(infoLine());
     if (showReasoning()) parts.push("思考已展开");
     if (!layout().wide) parts.push(pane() === "list" ? "单栏：列表" : "单栏：详情");
@@ -847,7 +896,11 @@ export function FineSearchPage(props: FineSearchPageProps) {
       });
       if (streamBusy() === "before") rows.push({ text: "加载更早…", color: theme.text.muted });
       if (streamState() === "loading") rows.push({ text: "回放加载中…", color: theme.text.muted });
-      if (streamState() === "error") rows.push({ text: `回放失败：${streamError()}`, color: theme.text.muted });
+      if (streamState() === "error") {
+        rows.push({ text: `回放失败：${streamError()}（Ctrl+J 重试）`, color: theme.text.muted });
+      } else if (streamError()) {
+        rows.push({ text: `回放错误：${streamError()}`, color: theme.text.muted });
+      }
       if (streamState() === "ready" && replayRowsMemo().length === 0) {
         rows.push({ text: "这个会话没有可回放的片段。", color: theme.text.faint });
       }
@@ -977,7 +1030,7 @@ export function FineSearchPage(props: FineSearchPageProps) {
         </Show>
       </box>
 
-      <text fg={errorLine() ? theme.text.base : theme.text.muted} height={1} wrapMode="none" truncate>
+      <text fg={errorLine() || actionError() ? theme.text.base : theme.text.muted} height={1} wrapMode="none" truncate>
         {clipDisplay(info() || "输入关键词开始检索", Math.max(16, layout().width - 2))}
       </text>
 

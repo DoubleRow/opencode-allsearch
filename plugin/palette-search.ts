@@ -82,7 +82,7 @@ export function installContentSearch(
 
       // list/get 与 search 共用同一个超时信号，别让这两步无限悬挂。
       const scopedOptions = { ...requestOptions, signal };
-      const requested = Math.max(Number(input?.limit) || limit, limit);
+      const requested = Math.max(1, Math.min(Number(input?.limit) || limit, limit));
       const pool = await originalList(
         { ...input, search: undefined, limit: Math.max(requested, 200) },
         scopedOptions,

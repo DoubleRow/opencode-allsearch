@@ -44,12 +44,12 @@ function renderStreamItem(
   const full = stream.fullText.get(id);
   const hasFull = typeof full === "string";
   const preview = previewText(item.text, DISPLAY_CHARS);
-  const clipped = !hasFull && (preview.clipped || item.truncated);
   const loading = stream.loadingText.has(id);
   const limit = stream.fullLimit.get(id) ?? STREAM_LINE_PAGE;
   const page = hasFull
     ? paginateText(full, 0, limit)
-    : paginateText(preview.text, 0, Number.MAX_SAFE_INTEGER);
+    : paginateText(preview.text, 0, limit);
+  const clipped = !hasFull && (preview.clipped || item.truncated || page.hasMore);
   const shownLines = page.lines;
 
   function expandControls(): UiNode[] {

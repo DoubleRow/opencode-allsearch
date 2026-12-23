@@ -149,7 +149,7 @@ export class Sidecar {
 
         timer = setTimeout(() => {
           if (!this.#pending.has(id)) return;
-          this.#abortHung(method);
+          this.#abortHung(method, timeoutMs);
         }, timeoutMs);
         timer.unref?.();
 
@@ -238,10 +238,15 @@ export class Sidecar {
     this.#stderrTail = "";
 
     child.stdout.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => this.#onData(chunk));
+    child.stdout.on("data", (chunk: string) => {
+      // 旧子进程残留 stdout 不能污染新子进程的缓冲区。
+      if (this.#child !== child) return;
+      this.#onData(chunk);
+    });
 
     child.stderr.setEncoding("utf8");
     child.stderr.on("data", (chunk: string) => {
+      if (this.#child !== child) return;
       this.#stderrTail = `${this.#stderrTail}${chunk}`.slice(-1200);
       if (process.env.OC_SEARCH_VERBOSE === "1") process.stderr.write(chunk);
     });
@@ -297,10 +302,9 @@ export class Sidecar {
   }
 
   #failAll(error: Error, source?: ChildProcessWithoutNullStreams) {
-    const pending = [...this.#pending.entries()];
-    this.#pending.clear();
-    for (const [id, entry] of pending) {
-      // 旧进程的 close/error 只清理它自己在途的请求，别误杀新进程上的。
+    // 只删除属于该子进程的在途请求：先整体 clear 会把新子进程的 pending 一起抹掉，
+    // 被跳过的条目再也不会 settle。
+    for (const [id, entry] of this.#pending) {
       if (source && entry.child !== source) continue;
       this.#pending.delete(id);
       entry.reject(error);
@@ -310,23 +314,37 @@ export class Sidecar {
   }
 
   /** 超时视为 sidecar 挂起：终止进程并让下一次调用重新拉起，避免后续请求全部堵死。 */
-  #abortHung(method: string) {
-    const reason = `sidecar 超过 ${Math.round(CALL_TIMEOUT_MS / 1000)}s 未响应（${method}），已终止并将在下次调用时重建`;
+  #abortHung(method: string, timeoutMs: number) {
+    const seconds = Math.max(1, Math.round(timeoutMs / 1000));
+    const reason = `sidecar 超过 ${seconds}s 未响应（${method}），已终止并将在下次调用时重建`;
     const child = this.#child;
     this.#child = null;
     this.#workerSignature = null;
     this.#failAll(new SidecarError(reason, "timeout"), child ?? undefined);
     if (!child) return;
+    // 摘除旧进程监听并丢弃半行缓冲，避免迟到数据污染后续新进程。
+    child.stdout.removeAllListeners("data");
+    child.stderr.removeAllListeners("data");
+    this.#buffer = "";
     try {
       child.stdin.end();
     } catch {
       // 进程可能已退出。
     }
+    // 先温和终止让 worker 有机会停掉隔离同步子进程；宽限期后再强杀。
     try {
-      child.kill("SIGKILL");
+      child.kill("SIGTERM");
     } catch {
       // 忽略。
     }
+    const killTimer = setTimeout(() => {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // 已退出。
+      }
+    }, 1500);
+    killTimer.unref?.();
   }
 
   dispose() {
