@@ -23,6 +23,10 @@ export interface OverlayActions {
   hoverIndex(index: number): void;
   rowPress(index: number): void;
   submitActive(): void;
+  /** 输入框/卡片上的回车：智能模式未出结果时提交搜索，否则执行两段式打开。 */
+  submitField(): void;
+  /** 智能模式「搜索」按钮：显式提交当前输入。 */
+  submitSearch(): void;
   setFilter(next: OverlayFilter): void;
   setSearchMode(next: SearchMode): void;
   setSmartModel(value: string): void;
@@ -72,7 +76,7 @@ export function renderOverlay(
   const body: UiNode[] = [];
   if (hasSmartMeta) {
     const metaParts: string[] = [];
-    if (terms.length) metaParts.push(`AI 理解：${terms.join(" · ")}`);
+    if (terms.length) metaParts.push(`检索词：${terms.join(" · ")}`);
     const usedModel = state.smartModelLabel || chrome.effectiveLabel;
     if (usedModel) metaParts.push(`模型：${usedModel}`);
     body.push(
@@ -113,7 +117,7 @@ export function renderOverlay(
     body.push(
       emptyNode(
         smart
-          ? "用一句话描述你要找的内容（如：上次那个索引重建很慢的问题后来怎么解决的）。AI 理解查询后在本地索引检索。↑↓ 选择，Enter 回放/打开，Esc 关闭。"
+          ? "用一句话描述你要找的内容（如：上次那个索引重建很慢的问题后来怎么解决的）。先在本地索引检索，再由 AI 筛选并精读。↑↓ 选择，Enter 回放/打开，Esc 关闭。"
           : "输入关键词，搜索全部会话正文。↑↓ 选择，Enter 回放/打开，Esc 关闭。",
       ),
     );
@@ -125,7 +129,9 @@ export function renderOverlay(
       ),
     );
   } else if (list.length === 0 && state.searchState === "loading") {
-    body.push(loadingNode(smart ? "AI 正在理解并检索…" : "正在搜索…"));
+    body.push(loadingNode(smart ? "AI 正在筛选并精读候选（最多 2 次模型调用）…" : "正在搜索…"));
+  } else if (list.length === 0 && smart && state.searchState === "idle") {
+    body.push(emptyNode("输入完成后按 Enter 或点击「搜索」按钮开始智能检索。"));
   } else if (list.length === 0) {
     body.push(
       emptyNode(
@@ -249,7 +255,7 @@ export function renderOverlay(
       keys: ["Enter", "Escape", "ArrowUp", "ArrowDown"],
       onKey: (event) => {
         if (event.keyName === "Escape") actions.close();
-        else if (event.keyName === "Enter") actions.submitActive();
+        else if (event.keyName === "Enter") actions.submitField();
         else if (event.keyName === "ArrowDown") actions.moveActive(1);
         else if (event.keyName === "ArrowUp") actions.moveActive(-1);
       },
@@ -260,7 +266,9 @@ export function renderOverlay(
         ui.field({
           key: "search-field",
           editor,
-          placeholder: smart ? "用一句话描述你要找的内容…" : "搜索全部会话正文…",
+          placeholder: smart
+            ? "用一句话描述你要找的内容，按 Enter 或点「搜索」…"
+            : "搜索全部会话正文…",
           size: "normal",
           icon: "magnifying-glass",
           clearable: true,
@@ -268,8 +276,17 @@ export function renderOverlay(
           shrink: true,
           minW: 0,
           keys: ["ArrowUp", "ArrowDown", "Escape"],
-          onSubmit: () => actions.submitActive(),
+          onSubmit: () => actions.submitField(),
         }),
+        smart
+          ? ui.button({
+              key: "smart-search-button",
+              text: "搜索",
+              variant: "contrast",
+              size: "small",
+              onPress: actions.submitSearch,
+            })
+          : null,
         busy,
         ui.keybind({ key: "esc-chip", keys: "Esc" }),
       ]),
@@ -333,7 +350,11 @@ export function renderOverlay(
       ui.col({ key: "search-body", w: "full", gap: 0 }, body),
       ui.divider({ key: "div-foot" }),
       ui.row({ key: "search-foot", gap: 8, align: "center", px: 12, py: 6, w: "full" }, [
-        ui.text("↑↓ 预览 · Enter 回放/打开 · Esc 关闭", {
+        ui.text(
+          smart
+            ? "Enter 提交/打开 · ↑↓ 预览 · 搜索按钮触发智能检索 · Esc 关闭"
+            : "↑↓ 预览 · Enter 回放/打开 · Esc 关闭",
+          {
           size: 11,
           color: "text-faint",
           noWrap: true,

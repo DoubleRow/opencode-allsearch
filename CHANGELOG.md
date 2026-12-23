@@ -12,21 +12,21 @@
 
 - **大模型模糊搜索（GUI「智能模糊」模式，默认关闭）**：在搜索浮层筛选行增加独立的
   `ui.segmented`「精确 / 智能模糊」开关；默认仍走原精确 `search`，RPC/排序/结果不变，
-  TUI/CLI 不受影响。开启后采用两段式「查询理解 → 本地粗召回 → 模型精筛」：
-  - 查询理解：`ctx.experimental.generate.text` 无状态调用，仅发送用户查询与当前日期，
-    要求严格 JSON（`terms` ≤8 个原文短关键词并保留数字/英文原写法、`rewritten` ≤3、可选 `since/until`），超时 15s；
-  - 本地粗召回：`lib/index-db.mjs` 新增 `smartCandidates`（sidecar 方法 `smartCandidates`），
-    多词 OR、兼容 1–2 字短词 FTS 与 trigram FTS、可选时间/类型过滤、默认每会话最多 2 条
-    （候选不足时同会话补齐到 4 条）、0 命中词拆分兜底占最多 4 个候选位、
-    最多 24 条候选、每段正文压缩为 ≤280 字；不新增 schema/索引字段；
-  - 模型精筛：仅发送原始查询与受预算约束的候选片段（总 prompt ≤8000 字符），要求返回
-    候选序号与短理由，最多 20 条，超时 25s；单次查询硬上限 2 次模型调用。
-  - 结果映射回现有 `SearchItem`（新增可选 `reason`），高亮改用 AI 理解关键词而非整句查询；
-    浮层展示「AI 理解」关键词、改写、实际使用模型与降级/空结果原因，详情栏显示「AI 理由」。
-  - 失败语义：查询理解/超时/非法 JSON → `llm_failed` 显式报错；精筛失败/非法 JSON →
-    `degraded=true` 返回本地候选并标注「AI 精筛失败，以下为本地候选」；索引未就绪/损坏 →
-    `not_ready`/`index_error`；合法空结果给出原因。查询理解与完整成功结果使用短 TTL LRU 缓存，
-    不缓存降级结果。
+  TUI/CLI 不受影响。开启后采用最多两次模型调用「本地确定性拆词 → 本地多 lane 宽召回 →
+  模型粗筛/补搜 → 本地扩段 → 模型精筛」：
+  - 本地拆词：`plugin/smart.ts` 从自然语言查询提取英文/代码标识、数字与中文分词，过滤虚词去重，
+    最多 16 词（前 8 个主词 lane 权重 1，其余备选 lane 权重 0.75），不调用模型；`rewritten` 恒为空数组；
+  - 本地宽召回：`smartCandidates` 按主/备选词多 lane OR 查询，lane 权重 × 词 IDF × 词内 RRF 融合；
+    每会话默认 2 条（不足放宽到 4 条）、0 命中词拆分兜底、最多 64 条候选（每段 ≤200 字），
+    类型/时间过滤下推到 SQL `LIMIT` 之前；不新增 schema/索引字段；
+  - 粗筛/补搜/扩段/精筛：候选 >16 时模型粗筛只回编号 `ids` + 最多 4 个补搜短词 `missing`
+    （prompt ≤22,000 字符、超时 35s），本地补搜最多 8 条并扩为 ≤16 条 × ≤900 字正文（`smartExpand`）；
+    模型精筛返回最多 20 条与 ≤24 字短理由（prompt ≤18,000 字符、超时 25s）；单查询累计 prompt
+    ≤45,000 字符、最多 2 次模型调用，候选 ≤16 时跳过粗筛只做 1 次精筛；
+  - 高亮改用本地检索词而非整句查询，浮层展示「检索词」、实际模型与降级/空结果原因；
+    粗筛/补搜/扩段/精筛失败、超时或非法 JSON → `degraded=true` 返回本地候选并明确标注；
+    模型不可用 → `model_unavailable`；索引未就绪/损坏 → `not_ready` / `index_error`；
+    完整未降级结果使用 5 分钟 LLM 缓存，事件同步成功后清空缓存。
 - **模型选择（官方 API）**：优先级为插件设置固定覆盖 > 当前会话 `Composer.Model()` >
   服务端 `ctx.model.default()`；只继承 provider/model id，不继承 reasoning 档位；不静默换模型。
   Settings › Plugins 新增 `ctx.AddSetting` 设置项 + `ui.select`，与浮层模型下拉共用
@@ -34,19 +34,22 @@
   `Store.Changed` 刷新；切换模型自动重跑当前查询。
 - RPC 契约新增独立 `smartSearch`（`plugin/rpc.ts` 严格 schema，错误类型
   `model_unavailable`/`llm_failed`/`not_ready`/`index_error`）；server 编排逻辑拆入纯模块
-  `plugin/smart.ts` 便于单测；`plugin/worker.mjs` 新增 `smartCandidates` 处理并纳入搜索串行队列。
+  `plugin/smart.ts` 便于单测；`plugin/worker.mjs` 新增 `smartCandidates` 与 `smartExpand` 处理并纳入搜索串行队列。
 - 测试新增 `tests/smart-search.test.mjs`、`tests/smart-candidates.test.mjs`、
   `tests/smart-gui-model.test.mjs`、`tests/smart-server-plugin.test.mjs`，并扩充
   `tests/gui-runtime.test.mjs` 覆盖精确模式隔离、模型跟随/固定/默认回退、设置与浮层同步、
-  AI 关键词高亮、降级/空结果/错误重试、模式切换丢弃在途旧响应、server RPC 胶水与
-  worker `--serve` 分发；测试总数 135 → **163**（全量审计后新增 4 项回归，共 **167**）。
+  本地检索词高亮、降级/空结果/错误重试、模式切换丢弃在途旧响应、手动 Enter/搜索按钮提交、
+  server RPC 胶水与 worker `--serve` 分发；合并审计回归后测试总数为 **174**。
 
 ### 变更
 
 - `plugin/gui/init.ts` / `model.ts` / `types.ts` / `view-overlay.ts` / `view-detail.ts`：
-  增加搜索模式状态、智能搜索 350ms 防抖、序号丢弃过期响应、AI 元信息/错误/空/降级态、
-  模型栏与智能元信息行高度估算；精确模式保持原 120ms 防抖与 35s RPC 超时，`smartSearch` 70s。
-- `lib/index-db.mjs` 新增 `smartCandidates`、候选不足时单会话上限放宽（2→4）、零命中检索词拆分兜底与候选片段截断；`searchSegments` 等精确路径未改动。
+  增加搜索模式状态、智能模式手动提交（Enter/「搜索」按钮，输入停顿不自动发请求）、序号丢弃过期响应、
+  检索词/模型/降级态、模型栏与智能元信息行高度估算；精确模式保持 120ms 防抖与 35s RPC 超时，
+  `smartSearch` 130s；会话顶部入口改为 `AddSlot session.header`（`glasses` 图标 +「全文」按钮）。
+- `lib/index-db.mjs` 新增/增强 `smartCandidates`（多 lane RRF + IDF、候选不足时单会话上限放宽 2→4、
+  零命中词拆分兜底、64 条宽召回/200 字短片段）与 `expandSmartCandidates`（≤900 字精读窗口）；
+  `searchSegments` 等精确路径未改动。
 - `AGENTS.md` 红线按任务确认修订：默认离线、仅显式智能模糊可发查询与有限候选给宿主模型；
   禁止全库上传/本地向量推理/日志密钥泄露，保留原有只读、不改全局配置、不新增运行时依赖红线。
 
@@ -56,12 +59,13 @@
 - **同步并发与索引换代**：同步/重建加跨进程锁并避免主 worker 与隔离子进程同时写 `.new`；重建临时文件带进程/时间后缀；`getIndex` 记录 inode 身份，换代后旧句柄会在节流检查前被关闭重开；隔离同步成功/失败都会刷新元数据缓存；关停时终止并等待隔离子进程。
 - **重建分页与校验**：按 `(COALESCE(seq,0), id)` 复合游标分页，修复 `seq=0` 死循环与重复 seq 漏行；校验只统计挂在 `session_v2` 下的消息，孤儿行不再导致重建永久失败。
 - **sidecar 健壮性**：旧子进程的 `close/error` 不再清空新子进程的 pending；旧 stdout/stderr 不再污染新缓冲区；超时按实际超时值报错并先 SIGTERM 宽限再 SIGKILL。
-- **智能模糊硬上限与分页**：`buildRerankPrompt` 内部硬夹 prompt ≤8000 字符、候选 ≤24 条，首条也参与预算检查；`offset ≥ 20` 显式说明结果末尾；日期校验拒绝非法日期；事件同步成功后清空智能模糊计划/结果缓存。
+- **智能模糊硬上限与分页**：粗筛/精筛提示词在函数内部封死 22,000/18,000 字符与 64/16 条候选上限，首条也参与预算检查；`offset ≥ 20` 显式说明结果范围；事件同步成功后清空智能模糊结果缓存。
 - **CLI 与抽取**：`bin/oc-allsearch` 复用索引核心抽取口径（优先 `session_part` 行、支持顶层 `text`、排除规则一致），修复用户消息被误标工具导致 `--no-tools` 隐藏；`--json` 无命中返回退出码 1；`extract.mjs` 仅把真正的 `base64` data URI 整串丢弃，普通 `data:` 开头正文保留；part 路径仅对 assistant 且非纯控制 part 计 gap。
-- **短词智能粗召回**：`smartCandidates` 把时间/类型过滤下推到 SQL `LIMIT` 之前，短词按时间倒序取候选，修复常见短词/时间段查询被截断漏召回；`querySmartTermIds` LIKE 兜底同步收紧。
+- **短词召回**：`smartCandidates` 把类型/时间过滤下推到 SQL `LIMIT` 之前，短词按时间倒序取候选；精确短词 `shortFtsCandidates` 同样把过滤与 `LIMIT` 下推 SQL，避免高频短词全量拉 rowid。
+- **同步/重建补充**：重建索引保留已回填的 `summary` 摘要并清理已删除会话摘要；`backfill-summary` 的 `source_hash` 纳入项目/标题/工具调用，`--dry-run` 改为只读打开；sidecar 热重载通过 worker 文件签名自动重建旧进程，旧子进程输出与 pending 完全隔离；智能搜索设置页下拉不再丢锚点、侧栏布局不再丢失搜索入口。
 - **旧索引状态**：`indexStatus` 在缺 `gap` 列的旧索引（v1–v4）上不再报 `no such column: gap`。
 - **GUI/TUI 交互与长文本**：TUI 新搜索立即清空旧结果/旧选中/旧预览并作废在途与防抖请求；清空查询不再被旧响应回写；预览切换命中不再串摘要/原文；回放分页/展开错误显式显示；初始回放失败可 `Ctrl+J` 重试；打开会话失败不再伪装成搜索错误；TUI 搜索传 `snippetLimit=10`；GUI 回放不再拦截 ↑/↓ 方向键；预览展开与回放文本分页/超长行截断并缓存折行结果；焦点重试会正确 `SelectAll`；重新打开浮层不再销毁正在查看的回放；窄卡片智能模型下拉自适应宽度；palette-search 尊重调用方较小 `limit`。
-- **审计回归测试**：新增普通 `data:` 正文、`buildRerankPrompt` 硬上限、`smartCandidates` 时间段/超过 500 候选、TUI 超长单行预览截断 4 项，测试总数 163 → **167**。
+- **回归测试**：新增普通 `data:` 正文、粗筛/精筛硬上限、`smartCandidates` 时间段/超过 500 候选、TUI 超长单行预览截断、offset 越界说明、重建保留摘要等回归，测试总数为 **174**。
 
 ### 文档
 

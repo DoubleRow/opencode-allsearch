@@ -109,7 +109,7 @@ test("模型下拉选项：跟随项固定首项，补上已保存但不在目�
   assert.equal(deduped.length, catalog.length + 1);
 });
 
-test("实际使用模型标签与高亮词：智能模式用 AI 理解关键词", () => {
+test("实际使用模型标签与高亮词：智能模式用本地检索词", () => {
   assert.equal(
     smartModelUsedLabel(
       { providerID: "deepseek", id: "deepseek-flash", name: "deepseek/deepseek-flash" },

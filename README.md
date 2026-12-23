@@ -5,13 +5,13 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](#license)
 ![Version](https://img.shields.io/badge/version-1.4.0-blue)
 ![OpenCode](https://img.shields.io/badge/OpenCode-2.6.7-2f6fed)
-![Tests](https://img.shields.io/badge/tests-167%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-174%20passing-brightgreen)
 ![Runtime deps](https://img.shields.io/badge/runtime%20deps-0-lightgrey)
 
 > **Human-first all-session search for OpenCode.** Search every past conversation — prompts,
 > replies, reasoning, and tool output — without leaving your current page. Exact search is local
-> and deterministic; an optional **Smart fuzzy search** lets your host model understand natural
-> language questions and rank a bounded set of local candidates.
+> and deterministic; an optional **Smart fuzzy search** splits natural-language questions locally,
+> recalls bounded candidates, then uses your host model for coarse pick and fine rerank (≤2 calls).
 
 [![OpenCode AllSearch demo cover](docs/media/opencode-search-cover.png)](https://www.bilibili.com/video/BV1pd4t6XErW/)
 
@@ -30,7 +30,7 @@ copy → paste back** into the session you are already in.
 
 | Step | What happens |
 | --- | --- |
-| Search | `👓` titlebar button / `Ctrl+Shift+G` opens a non-modal overlay; the app does not dim |
+| Search | `👓 全文` button in the session header (`session.header` slot) / `Ctrl+Shift+G` opens a non-modal overlay; the app does not dim |
 | Preview | `↑↓` or hover shows summary + highlighted source in the right-hand panel; no session switch |
 | Replay | `Enter` opens a read-only replay anchored at the hit |
 | Copy | Select source text and press `Ctrl+C` |
@@ -62,25 +62,27 @@ of them.
 Turn on **智能模糊 (Smart fuzzy)** in the search overlay when you remember the intent, not the
 exact words. Exact search, TUI, and CLI remain unchanged and zero-LLM by default.
 
-- **Two-stage, at most 2 host-model calls per query**:
-  1. **Query understanding** — sends only your query and today's date through the host model
-     (`ctx.experimental.generate.text`) and asks for strict JSON: ≤8 literal short keywords
-     (numbers and English spelling preserved), ≤3 rewrites, optional `since`/`until` range.
-     Timeout 15 s.
-  2. **Local coarse recall** — the sidecar runs multi-term OR over the existing FTS5 index
-     (trigram + short-word FTS for 1–2 char CJK terms), optional time/type filters, up to 24
-     candidates (≤2 per session by default, expanded to 4 when needed, zero-hit term-splitting
-     fallback), each trimmed to ≤280 chars. No schema change, no source writes.
-  3. **Model rerank** — sends the original query and budgeted candidate snippets (prompt ≤8,000
-     chars), asks for candidate indices and short reasons, returns up to 20 results. Timeout 25 s.
+- **At most 2 host-model calls per query; smart mode submits only on Enter or the Search button**:
+  1. **Local deterministic term extraction** — no model call: English/code identifiers, numbers, and
+     Chinese segmentation with stop-words removed; up to 16 terms (first 8 primary lane weight 1,
+     remaining secondary lane weight 0.75).
+  2. **Local wide recall** — sidecar multi-lane OR over the existing FTS5 index (trigram +
+     short-word FTS for 1–2 char CJK terms), lane weight × term IDF × within-term RRF fusion,
+     optional type filters, up to 64 candidates (≤200 chars each, ≤2 per session expanded to 4 when
+     short, zero-hit term-splitting fallback). No schema change, no source writes.
+  3. **Coarse pick + follow-up + expand (1st model call, only when candidates >16)** — compact
+     candidate prefixes and ≤200-char snippets; prompt ≤22,000 chars, timeout 35 s; model returns
+     ≤16 candidate IDs and ≤4 follow-up terms. Local follow-up adds ≤8 candidates, then `smartExpand`
+     expands finalists to ≤16 × ≤900-char windows around the densest hits.
+  4. **Fine rerank (last model call)** — prompt ≤18,000 chars, timeout 25 s; returns ≤20 ranked
+     results with ≤24-char reasons. Total prompt budget ≤45,000 chars per query.
 - **Model selection**: plugin setting override (`smart-model` global store, persisted) > current
   composer model (`Composer.Model()`) > server default (`ctx.model.default()`). Reasoning variants
   are not inherited; the model is never silently switched.
-- **Caching & failure semantics**: query understanding and full successful results have short TTL
-  LRU caches (10 min / 5 min; degraded results are not cached). Understanding failure/timeout/bad
-  JSON → explicit `llm_failed`; rerank failure/bad JSON → `degraded=true` with local candidates
-  clearly labelled; missing/broken index → `not_ready` / `index_error`; legal empty results explain
-  why.
+- **Caching & failure semantics**: complete successful results use a 5-minute TTL LRU cache
+  (degraded results are not cached). Coarse/follow-up/expand or fine failure/timeout/bad JSON →
+  `degraded=true` with local candidates clearly labelled; model unavailable → `model_unavailable`;
+  missing/broken index → `not_ready` / `index_error`; legal empty results explain why.
 - **Privacy boundary**: never sends the full database or unbounded transcripts, never uses local
   vector inference or opencode-mem, never calls external services. Exact search remains offline.
 
@@ -161,15 +163,15 @@ Package exports:
 
 ### Entry points
 
-- **Blue magnifier icon button** at the right of the titlebar (`AddTitlebarItem`,
-  `alwaysInTitlebar: true`; tooltip mentions `Ctrl/Cmd+Shift+G`)
+- **`glasses` icon + “全文” button** in the session header action area (`AddSlot` `session.header`,
+  next to native find/context/detail actions; tooltip mentions `Ctrl/Cmd+Shift+G`)
 - Command palette: **全文检索：搜索全部会话** (`Ctrl/Cmd+Shift+G`)
 
 ### Interaction
 
 | Action | Behavior |
 | --- | --- |
-| Open overlay | Main UI is not dimmed; query field is focused with existing query selected; titlebar button toggles it closed |
+| Open overlay | Main UI is not dimmed; query field is focused with existing query selected; session header button toggles it closed |
 | Type | 120 ms debounce calls local `search` RPC; results grouped by session; new input immediately clears stale results/previews; stale responses dropped by sequence |
 | `↑` / `↓` / hover | Only changes selection and previews in the **right detail panel** (120 ms debounce); no session switch; stops at ends; only keyboard navigation scrolls the list |
 | `Enter` / click a result | **Two-stage**: first expands the session's read-only replay anchored at the hit, overlay stays open; pressing again on the same hit opens the session tab and closes overlay |
@@ -177,11 +179,11 @@ Package exports:
 | `Esc` / click outside | Closes overlay without touching the right panel; the overlay backdrop yields to the detail panel so panel content stays clickable/scrollable |
 | Type filter | `ui.segmented`: All / Answer / Tool / Reasoning / Prompt; keeps query and jumps to first result; clears preview when filter has no hits |
 | Search mode | `ui.segmented`: Exact / Smart fuzzy, default Exact; exact mode keeps 120 ms debounce, `search` RPC, and results unchanged |
-| Smart fuzzy | Natural-language placeholder; 350 ms debounce calls `smartSearch`; shows AI terms, rewrites, used model, degradation/empty reason; compact model picker shares the `smart-model` store with plugin settings |
+| Smart fuzzy | Natural-language placeholder plus Search button; typing does not call the model — press Enter or click 搜索 to submit `smartSearch`; shows local terms, used model, and degradation/empty reason; compact model picker shares the `smart-model` store with plugin settings |
 | Model selection | Follows current composer model per request (no reasoning variant inheritance); Settings › Plugins can pin an override globally; otherwise server falls back to host default; never silently switches |
-| Degraded / errors | Rerank failure shows “AI 精筛失败，以下为本地候选”; understanding/model/index failures show explicit retryable errors; empty results state the reason |
+| Degraded / errors | Coarse/expand/fine failure shows a degraded local candidate list with explicit reason; model/index failures show explicit retryable errors; empty results state the reason |
 | Overlay geometry | Computed from available window width, max 720 px; repositions when the detail panel opens, closes, or is resized; reserves height for model bar/meta row in smart mode |
-| RPC timeouts | Exact/detail 35 s (sidecar 30 s cap reports the real cause first); `smartSearch` 70 s (15 s + 25 s model hops, 20 s candidate recall); closing the overlay cancels in-flight searches and drops late responses |
+| RPC timeouts | Exact/detail 35 s (sidecar 30 s cap reports the real cause first); `smartSearch` 130 s (35 s coarse + 25 s fine + three 10 s local sidecar calls); closing the overlay drops late responses |
 
 ### Detail panel
 
@@ -263,7 +265,7 @@ and syncs before queries at a 10 s interval.
 | --- | --- | --- |
 | L0 Exact | FTS5 trigram (≥3 chars); 1–2 chars via short-word FTS (`segment_short_fts`) | Implemented |
 | L1 Ranking | BM25 + segment/session RRF (k=60) | Implemented |
-| L2 Smart fuzzy (optional) | Host-model query understanding → local multi-term OR recall (`smartCandidates`) → host-model rerank | Implemented (`smartSearch`, off by default; ≤2 model calls) |
+| L2 Smart fuzzy (optional) | Local deterministic terms → multi-lane OR recall (`smartCandidates`) → host-model coarse pick/follow-up → local expand (`smartExpand`) → host-model fine rerank | Implemented (`smartSearch`, off by default; ≤2 model calls) |
 | L3 Vector semantic | `opencode-mem` / vector plugin | **Not implemented** (not a required dependency) |
 
 ### RPC
@@ -274,10 +276,11 @@ interface; GUI calls `Server.RpcAsync("opencode-allsearch", method, input)` and 
 
 - Exact `search`: unchanged; parameters `query / limit / offset / includeReasoning / includeTools /
   snippetLimit`.
-- Smart `smartSearch`: two-stage orchestration in `plugin/smart.ts` + `plugin/index.ts`; optional
+- Smart `smartSearch`: two-call orchestration in `plugin/smart.ts` + `plugin/index.ts`; optional
   `model: { providerID, id, variant? }`; output `mode / query / terms / rewritten / candidates /
   modelUsed / degraded / reason / items`; error types `model_unavailable / llm_failed / not_ready /
-  index_error`. Sidecar method `smartCandidates` performs deterministic SQLite candidate recall.
+  index_error`. Sidecar `smartCandidates` performs deterministic multi-lane SQLite recall and
+  `smartExpand` expands finalists to ≤900-char windows.
 
 ---
 
@@ -306,7 +309,7 @@ interface; GUI calls `Server.RpcAsync("opencode-allsearch", method, input)` and 
 | `--no-color` | Disable highlighting |
 
 Sidecar subcommands: `status` / `sync` / `search` / `read` / `summary` / `stream` / `serve`
-(`serve` also handles the server-plugin internal method `smartCandidates`, with no CLI entry).
+(`serve` also handles the server-plugin internal methods `smartCandidates` and `smartExpand`, with no CLI entry).
 
 ```bash
 node plugin/worker.mjs status
@@ -333,7 +336,7 @@ bin/oc-allsearch          CLI launcher (sh)
 bin/oc-allsearch.mjs      CLI implementation
 lib/                      extraction / index / sync / search / summary core
 plugin/index.ts           server plugin: RPC, event sync, smart-search orchestration
-plugin/smart.ts           smart fuzzy pure logic: prompt budget, JSON validation, pipeline
+plugin/smart.ts           smart fuzzy pure logic: local terms, prompt budget, JSON validation, two-call pipeline
 plugin/gui/               Psychoscript Desktop GUI (plugin.toml + init.ts + model.ts + view-*.ts)
 plugin/tui.tsx            TUI entry: routes, keys, slash commands
 plugin/tui-page.tsx       TUI route page
@@ -350,7 +353,7 @@ docs/                     design notes, handoffs, implementation records
 pnpm lint            # oxlint (0 warnings baseline)
 pnpm typecheck       # tsc --noEmit (plugin root ts/tsx)
 pnpm typecheck:gui   # Psychoscript GUI typecheck (plugin/gui/tsconfig.json)
-pnpm test            # node --test, 167 tests
+pnpm test            # node --test, 174 tests
 npm pack --dry-run   # inspect the publishable npm package
 ```
 

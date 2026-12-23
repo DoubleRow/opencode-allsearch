@@ -392,6 +392,8 @@ export function FineSearchPage(props: FineSearchPageProps) {
       (value) => {
         const next = value.trim();
         if (!next || next === query()) return;
+        // input 的 value 是组件初始化时的非响应式绑定；路由再次带参进来时同步输入框，避免显示旧关键词。
+        if (inputEl) inputEl.value = next;
         void runSearch(next);
       },
       { defer: true },

@@ -21,7 +21,6 @@ import {
   SEARCH_DEBOUNCE_MS,
   SEARCH_LIMIT,
   SEARCH_SNIPPET_LIMIT,
-  SMART_SEARCH_DEBOUNCE_MS,
   SMART_SEARCH_LIMIT,
   STREAM_LINE_PAGE,
   STREAM_PAGE,
@@ -66,8 +65,8 @@ const PANEL_POLL_MS = 150;
 // 同时避免原先 10s 直接切断冷盘上的首次摘要/原文请求。
 const RPC_TIMEOUT_SECONDS = {
   search: 35,
-  // 最坏两跳模型超时 15s + 25s、候选 20s，留 10s 余量让 sidecar/降级结果先回界面。
-  smartSearch: 70,
+  // 最坏计划 25s + 粗筛 35s + 精筛 25s + 本地候选/扩段 10s×3，留余量让 sidecar/降级结果先回界面。
+  smartSearch: 130,
   stream: 35,
   summary: 35,
   read: 35,
@@ -238,7 +237,12 @@ export default plugin.defineWindow((ctx) => {
       return;
     }
     lastSmartModelValue = next;
-    if (state.open && state.searchMode === "smart" && state.query.trim()) {
+    if (
+      state.open &&
+      state.searchMode === "smart" &&
+      state.query.trim() &&
+      state.searchState !== "idle"
+    ) {
       restartSearchNow();
     }
     refresh();
@@ -511,7 +515,8 @@ export default plugin.defineWindow((ctx) => {
     if (state.searchState === "idle") {
       refresh();
       requestEditorFocus(true);
-      scheduleSearch(text);
+      // 精确模式保持输入即搜；智能模糊必须按 Enter 或点击「搜索」才发模型请求。
+      if (state.searchMode !== "smart") scheduleSearch(text);
       return;
     }
     // loading 状态：等待进行中的防抖/RPC 完成（正常关闭时会重置为 idle）。
@@ -526,7 +531,31 @@ export default plugin.defineWindow((ctx) => {
 
   // ---------- 搜索 ----------
 
+  /** 智能模式输入变化：只更新查询并作废旧结果，不自动发模型请求。 */
+  function updateSmartInput(text: string) {
+    state.query = text;
+    clearSearchTimer();
+    invalidateSelectTimer();
+    searchSeq += 1;
+    clearSmartMeta();
+    const hadItems = state.items.length > 0;
+    state.searchState = "idle";
+    state.searchError = "";
+    if (hadItems) {
+      state.items = [];
+      state.itemsRev += 1;
+      state.active = 0;
+      state.scrollTarget = null;
+      clearPreview();
+    }
+    refresh();
+  }
+
   function scheduleSearch(text: string) {
+    if (state.searchMode === "smart") {
+      updateSmartInput(text);
+      return;
+    }
     state.query = text;
     clearSearchTimer();
     invalidateSelectTimer();
@@ -552,12 +581,10 @@ export default plugin.defineWindow((ctx) => {
     state.active = 0;
     state.scrollTarget = null;
     clearPreview();
-    const delay =
-      state.searchMode === "smart" ? SMART_SEARCH_DEBOUNCE_MS : SEARCH_DEBOUNCE_MS;
     searchTimer = later(() => {
       searchTimer = null;
       void runSearch(trimmed, seq);
-    }, delay);
+    }, SEARCH_DEBOUNCE_MS);
   }
 
   /** 立即按当前模式重跑已有查询（切模式/固定模型变更/retry），作废旧序号与旧结果。 */
@@ -721,23 +748,48 @@ export default plugin.defineWindow((ctx) => {
     }
   }
 
+  function submitField() {
+    if (state.searchMode === "smart" && state.searchState !== "ready") {
+      submitSmartSearch();
+      return;
+    }
+    openActive();
+  }
+
+  /** 智能模式手动提交当前输入（Enter / 搜索按钮）。 */
+  function submitSmartSearch() {
+    if (state.searchMode !== "smart" || state.searchState === "loading") return;
+    const text = (state.query || editor.Text()).trim();
+    if (!text) return;
+    if (state.query !== text) state.query = text;
+    startSearchNow(text);
+    requestEditorFocus(false);
+  }
+
   function setSearchMode(next: SearchMode) {
     if (state.searchMode === next) return;
     state.searchMode = next;
     clearSmartMeta();
+    clearSearchTimer();
+    invalidateSelectTimer();
+    searchSeq += 1;
+    state.searchError = "";
+    state.items = [];
+    state.itemsRev += 1;
+    state.active = 0;
+    state.scrollTarget = null;
+    clearPreview();
     if (!state.query.trim()) {
-      clearSearchTimer();
-      invalidateSelectTimer();
-      searchSeq += 1;
       state.searchState = "idle";
-      state.searchError = "";
-      state.items = [];
-      state.itemsRev += 1;
-      state.active = 0;
-      state.scrollTarget = null;
-      clearPreview();
       refresh();
       requestEditorFocus(false);
+      return;
+    }
+    if (next === "smart") {
+      // 切到智能化不自动发请求；等用户按 Enter 或点击「搜索」。
+      state.searchState = "idle";
+      refresh();
+      requestEditorFocus(true);
       return;
     }
     startSearchNow(state.query.trim());
@@ -1404,6 +1456,8 @@ export default plugin.defineWindow((ctx) => {
     hoverIndex,
     rowPress: onRowPress,
     submitActive: openActive,
+    submitField,
+    submitSearch: submitSmartSearch,
     setFilter,
     setSearchMode,
     setSmartModel,
@@ -1444,6 +1498,7 @@ export default plugin.defineWindow((ctx) => {
         smart &&
         state.searchState === "ready" &&
         (state.smartTerms.length > 0 ||
+          state.smartRewritten.length > 0 ||
           state.smartReason.length > 0 ||
           state.smartModelLabel.length > 0);
       const geometry = overlayLayout({
@@ -1517,16 +1572,30 @@ export default plugin.defineWindow((ctx) => {
       ),
   });
 
-  ctx.AddTitlebarItem({
-    id: "search",
-    alwaysInTitlebar: true,
-    show: () => ({
-      icon: "magnifying-glass",
-      label: "全文",
-      title: "全文检索（Ctrl/Cmd+Shift+G）",
-      pressed: state.open,
-    }),
-    run: toggleOverlay,
+  // 入口放在会话顶部标题行动作区（session.header），与原生查找/上下文/详情按钮同排；
+  // 不使用 AddTitlebarItem：Desktop 2.6.7 垂直布局标题栏缓存指纹漏掉插件表面版本，
+  // 会导致图标加载/重载后消失。
+  ctx.AddSlot({
+    id: "search-header",
+    at: "session.header",
+    order: 5,
+    render: (view) => {
+      const version = [repaint.Version(), state.open ? 1 : 0].join("|");
+      return view.Memo("search-header", version, () =>
+        ui.row({ key: "search-header-action", align: "center" }, [
+          ui.button({
+            key: "search-header-button",
+            text: "全文",
+            icon: "glasses",
+            help: "全文检索全部会话（Ctrl/Cmd+Shift+G）",
+            variant: state.open ? "ghost" : "ghost-muted",
+            size: "small",
+            pressed: state.open,
+            onPress: toggleOverlay,
+          }),
+        ]),
+      );
+    },
   });
 
   ctx.AddCommand({
@@ -1587,24 +1656,19 @@ export default plugin.defineWindow((ctx) => {
         const options = chrome.options.length
           ? chrome.options
           : buildModelOptionsFromServices();
-        return ui.settingsList(
-          { key: "smart-model-list", w: "full", title: "大模型模糊搜索" },
+        // AddSetting 的 render 只画右侧控件；标题/说明由宿主设置行渲染，避免嵌套 settingsList 撑坏布局。
+        // view.Memo 会把返回的根节点 key 改成 memo key；必须包一层容器，
+        // 否则 select 的 key 被覆盖，下拉菜单找不到 `<key>-trigger` 锚点而无法展开。
+        return ui.row(
+          { key: "smart-model-setting-control", align: "center" },
           [
-            ui.settingsRow(
-              {
-                key: "smart-model-row",
-                id: "smart-model",
-                title: "所用模型",
-                description: `默认跟随当前会话模型；当前生效：${chrome.effectiveLabel}。固定选择会持久化。`,
-              },
-              ui.select({
-                key: "smart-model-setting-select",
-                w: 260,
-                value: chrome.value,
-                options,
-                onChange: (event) => setSmartModel(String(event.value ?? "")),
-              }),
-            ),
+            ui.select({
+              key: "smart-model-setting-select",
+              w: 260,
+              value: chrome.value,
+              options,
+              onChange: (event) => setSmartModel(String(event.value ?? "")),
+            }),
           ],
         );
       });

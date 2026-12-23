@@ -54,7 +54,7 @@ export interface GuiState {
   searchState: LoadState;
   searchError: string;
   items: SearchItem[];
-  /** 最近一次智能模糊结果的 AI 理解关键词、改写与降级信息。 */
+  /** 最近一次智能模糊结果的本地检索词、改写与降级信息。 */
   smartTerms: string[];
   smartRewritten: string[];
   smartModelUsed: SmartModelInfo | null;

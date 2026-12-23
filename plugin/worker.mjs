@@ -22,6 +22,7 @@ import {
   deleteIndexMessage,
   deleteIndexSession,
   emptyStatus,
+  expandSmartCandidates,
   getIndexSession,
   getMeta,
   getSessionMessageWatermarks,
@@ -860,8 +861,21 @@ async function rebuildIndex(source, sourceState, sig, startedAt, detail) {
   removeFile(tempPath);
 
   const sourceSessions = readSessionRows(source);
+  const sourceSessionIds = new Set(sourceSessions.map((session) => String(session.id)));
   const aggregates = readSessionAggregates(source);
   const oldSegmentIds = readSegmentIdMap(db);
+  // 重建只重写会话/消息/片段，不能顺手丢掉已回填的 LLM/记忆摘要。
+  let oldSummaries = [];
+  try {
+    oldSummaries = db
+      .prepare(
+        `SELECT session_id, source, project, doing, solved, model, source_hash, updated_at
+         FROM summary`,
+      )
+      .all();
+  } catch {
+    oldSummaries = [];
+  }
   let fresh = null;
   let written = 0;
   let partPathCount = 0;
@@ -914,6 +928,20 @@ async function rebuildIndex(source, sourceState, sig, startedAt, detail) {
           last_msg_updated: agg.last_msg_updated,
           part_count: agg.part_count,
           part_max_updated: agg.part_max_updated,
+        });
+      }
+      for (const row of oldSummaries) {
+        const sessionId = String(row.session_id ?? "");
+        if (!sessionId || !sourceSessionIds.has(sessionId)) continue;
+        saveSummary(fresh, {
+          sessionId,
+          source: String(row.source ?? "llm"),
+          project: String(row.project ?? ""),
+          doing: String(row.doing ?? ""),
+          solved: String(row.solved ?? ""),
+          model: row.model == null ? null : String(row.model),
+          sourceHash: row.source_hash == null ? null : String(row.source_hash),
+          updatedAt: Number(row.updated_at) || Date.now(),
         });
       }
       fresh.exec("COMMIT");
@@ -1140,18 +1168,66 @@ async function doSmartCandidates(params = {}) {
         .map((term) => String(term ?? "").trim())
         .filter(Boolean)
     : [];
-  if (!terms.length) return { terms: [], matched: 0, candidates: [] };
+  const lanes = Array.isArray(params.lanes)
+    ? params.lanes
+        .slice(0, 6)
+        .map((lane) => {
+          const rawTerms = Array.isArray(lane)
+            ? lane
+            : lane && typeof lane === "object" && Array.isArray(lane.terms)
+              ? lane.terms
+              : [];
+          const clean = rawTerms
+            .slice(0, 16)
+            .map((term) => String(term ?? "").trim())
+            .filter(Boolean);
+          const weight = Number(lane && typeof lane === "object" ? lane.weight : NaN);
+          return clean.length
+            ? { terms: clean, weight: Number.isFinite(weight) ? weight : undefined }
+            : null;
+        })
+        .filter(Boolean)
+    : [];
+  if (!terms.length && !lanes.length) return { terms: [], matched: 0, candidates: [] };
   const options = {
+    lanes,
     limit: Number(params.limit) || undefined,
     maxPerSession: Number(params.maxPerSession) || undefined,
     overflowMaxPerSession: Number(params.overflowMaxPerSession) || undefined,
+    fallbackReserve: Number(params.fallbackReserve),
     maxChars: Number(params.maxChars) || undefined,
     since: Number(params.since) || undefined,
     until: Number(params.until) || undefined,
     includeReasoning: params.includeReasoning === true,
     includeTools: params.includeTools !== false,
   };
-  return smartCandidates(db, terms, options);
+  if (!Number.isFinite(options.fallbackReserve)) delete options.fallbackReserve;
+  const result = smartCandidates(db, terms, options);
+  return result;
+}
+
+async function doSmartExpand(params = {}) {
+  await ensureFresh({ force: params.forceSync === true });
+  const db = getIndex();
+  const items = Array.isArray(params.items)
+    ? params.items.slice(0, 16).map((item) => {
+        if (typeof item === "number" || typeof item === "string") {
+          return { segmentId: Number(item) };
+        }
+        if (item && typeof item === "object") {
+          return { segmentId: Number(item.segmentId) };
+        }
+        return { segmentId: 0 };
+      })
+    : [];
+  const terms = Array.isArray(params.terms)
+    ? params.terms
+        .slice(0, 48)
+        .map((term) => String(term ?? "").trim())
+        .filter(Boolean)
+    : [];
+  const maxChars = Math.max(120, Math.min(Number(params.maxChars) || 900, 900));
+  return expandSmartCandidates(db, items, terms, { maxChars });
 }
 
 async function doStream(params = {}) {
@@ -1578,6 +1654,8 @@ async function handleRequest(request) {
       return doSearch(params);
     case "smartCandidates":
       return doSmartCandidates(params);
+    case "smartExpand":
+      return doSmartExpand(params);
     case "summary":
       return doSummary(params);
     case "stream":
@@ -1688,7 +1766,11 @@ async function serve() {
     }
 
     inFlight += 1;
-    if (request?.method === "search" || request?.method === "smartCandidates") {
+    if (
+      request?.method === "search" ||
+      request?.method === "smartCandidates" ||
+      request?.method === "smartExpand"
+    ) {
       searchQueue.push(request);
       void pumpSearchQueue();
     } else {

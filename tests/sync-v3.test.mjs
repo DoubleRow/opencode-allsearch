@@ -330,3 +330,48 @@ test("v2 索引写打开时迁移到 v3，查询结果不变", () =>
     // 迁移后列值已补齐，再同步应走 L0 跳过。
     assert.equal(sync(env).skipped, true);
   }));
+
+test("重建索引保留已回填的 summary 摘要（并清理已删除会话的摘要）", () =>
+  withEnv(
+    ({ env }) => {
+      seedBasic(env);
+      sync(env);
+
+      const index = new DatabaseSync(env.OC_ALLSEARCH_INDEX);
+      index
+        .prepare(
+          `INSERT INTO summary(session_id, source, project, doing, solved, model, source_hash, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run("ses_a", "llm", "project", "讨论连接池", "复用与超时", "m", "hash-a", 123);
+      index
+        .prepare(
+          `INSERT INTO summary(session_id, source, project, doing, solved, model, source_hash, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run("ses_gone", "llm", "project", "已删除", "无", "m", "hash-gone", 123);
+      index.close();
+
+      const db = openSource(env);
+      for (let i = 0; i < 3; i += 1) {
+        addMessage(db, {
+          id: `msg_bulk_${i}`,
+          sessionId: "ses_b",
+          seq: 10 + i,
+          ts: 5000 + i,
+          data: userData(`触发重建 ${i}`),
+        });
+      }
+      db.close();
+
+      const result = sync(env);
+      assert.equal(result.mode, "rebuild");
+      const check = new DatabaseSync(env.OC_ALLSEARCH_INDEX, { readOnly: true });
+      const kept = check.prepare("SELECT doing, solved, source_hash FROM summary WHERE session_id = ?").get("ses_a");
+      assert.deepEqual({ ...kept }, { doing: "讨论连接池", solved: "复用与超时", source_hash: "hash-a" });
+      const gone = check.prepare("SELECT count(*) AS c FROM summary WHERE session_id = ?").get("ses_gone");
+      assert.equal(Number(gone.c), 0);
+      check.close();
+    },
+    { OC_ALLSEARCH_REBUILD_THRESHOLD: "2" },
+  ));

@@ -263,8 +263,6 @@ export const SMART_SEARCH_LIMIT = 20;
 /** 搜索列表只给首屏若干条读正文生成 snippet（冷盘随机读 100 条会让首屏等数秒）；其余选中时由详情 read 补。 */
 export const SEARCH_SNIPPET_LIMIT = 10;
 export const SEARCH_DEBOUNCE_MS = 120;
-/** 大模型模糊搜索需要两跳模型调用，防抖比精确搜索长。 */
-export const SMART_SEARCH_DEBOUNCE_MS = 350;
 export const PREVIEW_LINES = 20;
 export const DISPLAY_CHARS = 2000;
 export const STREAM_PAGE = 40;
@@ -279,7 +277,7 @@ export const PREVIEW_FILTER_ROW_H = 40;
 export const PREVIEW_FILTER_WRAP_H = 74;
 /** 智能模糊模式额外模型选择栏高度。 */
 export const PREVIEW_SMART_BAR_H = 34;
-/** 智能模糊结果元信息行（AI 理解关键词/模型/降级原因）高度估算。 */
+/** 智能模糊结果元信息行（检索词/模型/降级原因）高度估算。 */
 export const PREVIEW_SMART_META_H = 64;
 export const PREVIEW_FOOTER_H = 30;
 export const PREVIEW_DIVIDERS_H = 3;
@@ -317,7 +315,7 @@ export interface Selection {
   hits: SearchItem[];
   at: number;
   index: number;
-  /** 高亮词：智能模糊模式为 AI 理解出的关键词，而不是整句自然语言。 */
+  /** 高亮词：智能模糊模式为本地拆出的检索词，而不是整句自然语言。 */
   terms?: string[];
 }
 
@@ -485,7 +483,7 @@ export interface OverlayLayoutInput {
   panelWidth?: number;
   /** 智能模糊模式：额外模型选择栏。 */
   smart?: boolean;
-  /** 智能模糊结果元信息行（AI 理解/模型/降级说明）。 */
+  /** 智能模糊结果元信息行（检索词/模型/降级说明）。 */
   smartMeta?: boolean;
 }
 

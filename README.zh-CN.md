@@ -5,12 +5,12 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](#许可)
 ![Version](https://img.shields.io/badge/version-1.4.0-blue)
 ![OpenCode](https://img.shields.io/badge/OpenCode-2.6.7-2f6fed)
-![Tests](https://img.shields.io/badge/tests-167%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-174%20passing-brightgreen)
 ![Runtime deps](https://img.shields.io/badge/runtime%20deps-0-lightgrey)
 
 > **以人为本的 OpenCode 全会话搜索。** 搜遍过去每一段对话——用户提问、助手回复、思考过程与工具
-> 输出——不离开当前页面。精确搜索本地、确定性、零 LLM；可选 **智能模糊搜索** 由宿主模型理解自然
-> 语言问题，并在有界候选片段内做精筛。
+> 输出——不离开当前页面。精确搜索本地、确定性、零 LLM；可选 **智能模糊搜索** 先本地拆词与宽召回，
+> 再由宿主模型做有界粗筛与精筛（最多 2 次调用）。
 
 [![OpenCode AllSearch 演示封面](docs/media/opencode-search-cover.png)](https://www.bilibili.com/video/BV1pd4t6XErW/)
 
@@ -28,7 +28,7 @@ AllSearch 把 **搜索 → 预览 → 回放 → 带走 → 贴回** 压进当�
 
 | 动作 | 行为 |
 | --- | --- |
-| 搜索 | 标题栏 `👓` 图标 / `Ctrl+Shift+G` 打开非模态浮层，主界面不变暗 |
+| 搜索 | 会话顶部 `👓 全文` 按钮（`session.header` 槽位）/ `Ctrl+Shift+G` 打开非模态浮层，主界面不变暗 |
 | 预览 | `↑↓` 或悬停，在右侧详情栏看摘要与命中原文；只切换选中项，不切会话 |
 | 回放 | `Enter` 打开只读回放，命中处自动锚定 |
 | 带走 | 框选原文，`Ctrl+C` |
@@ -54,21 +54,22 @@ AllSearch 的设计核心是**让人保持在自己的操作流里**，而不是
 
 想不起原话、只记得意图时，在搜索浮层打开 **「智能模糊」**。精确搜索、TUI、CLI 保持零 LLM 不变。
 
-- **两段式，单次查询最多 2 次宿主模型调用**：
-  1. **查询理解**：经宿主模型（`ctx.experimental.generate.text`）只发送用户查询与当前日期，
-     要求严格 JSON：≤8 个原文短关键词（保留数字和英文原写法）、≤3 条改写、可选
-     `since`/`until` 时间范围；超时 15s。
-  2. **本地粗召回**：sidecar 在现有 FTS5 索引上做多词 OR（trigram + 1–2 字短词 FTS），可选
-     时间/类型过滤；最多 24 条候选（默认每会话≤2 条，候选不足时补到 4 条，零命中检索词拆分
-     兜底），每段压缩 ≤280 字；不新增 schema、不写源库。
-  3. **模型精筛**：只发送原始查询与受预算约束的候选片段（总 prompt ≤8000 字符），要求返回
-     候选序号与简短理由，最多 20 条；超时 25s。
+- **单次查询最多 2 次宿主模型调用；智能模式仅在按 Enter 或点击「搜索」按钮时提交**：
+  1. **本地确定性拆词（不调模型）**：提取英文/代码标识、数字与中文分词，过滤虚词去重，最多 16 个词
+     （前 8 个主词 lane 权重 1，其余备选词 lane 权重 0.75）。
+  2. **本地宽召回**：sidecar 在现有 FTS5 索引上做多 lane OR（trigram + 1–2 字短词 FTS），
+     lane 权重 × 词 IDF × 词内 RRF 融合，可选类型过滤；最多 64 条候选（每段 ≤200 字，默认每会话
+     ≤2 条、候选不足放宽到 4 条，0 命中词拆分兜底）；不新增 schema、不写源库。
+  3. **模型粗筛/补搜/扩段（第 1 次模型调用，仅候选 >16 时）**：紧凑前缀 + ≤200 字短片段，
+     prompt ≤22,000 字符、超时 35s，返回 ≤16 个候选编号 + ≤4 个补搜短词；本地补搜最多 8 条，
+     再由 `smartExpand` 围绕命中密度最高窗口扩展为 ≤16 条 × ≤900 字正文。
+  4. **模型精筛（最后一次模型调用）**：prompt ≤18,000 字符、超时 25s，返回 ≤20 条结果与 ≤24 字理由；
+     单查询累计 prompt ≤45,000 字符。
 - **模型选择**：插件设置固定覆盖（`smart-model` 全局 Store，重启保留）> 当前会话
   `Composer.Model()` > 服务端 `ctx.model.default()`；不继承 reasoning 档位，不静默换模型。
-- **缓存与失败语义**：查询理解与完整成功结果各有短 TTL LRU 缓存（10 分钟 / 5 分钟，不缓存
-  降级结果）；查询理解失败/超时/非法 JSON → 显式 `llm_failed`；精筛失败/非法 JSON →
-  `degraded=true` 返回本地候选并明确标注；索引未就绪/损坏 → `not_ready` / `index_error`；
-  合法空结果说明原因。
+- **缓存与失败语义**：完整成功结果使用 5 分钟 TTL LRU 缓存（不缓存降级结果）；粗筛/补搜/扩段/
+  精筛失败、超时或非法 JSON → `degraded=true` 返回本地候选并明确标注；模型不可用 →
+  `model_unavailable`；索引未就绪/损坏 → `not_ready` / `index_error`；合法空结果说明原因。
 - **隐私边界**：不发送整库或全量正文，不使用本地向量推理或 opencode-mem，不调用其他外部服务；
   精确搜索全程离线。
 
@@ -142,15 +143,15 @@ pnpm install      # 只有开发依赖；运行时依赖为 0
 
 ### 入口
 
-- 标题栏右侧**蓝色放大镜图标按钮**（`AddTitlebarItem`，`alwaysInTitlebar: true`；悬停提示含
-  `Ctrl/Cmd+Shift+G`）
+- 会话顶部标题行动作区（`AddSlot` `session.header`，位于原生查找/上下文/详情按钮附近）
+  **`glasses` 眼镜图标 +「全文」文字按钮**（悬停提示含 `Ctrl/Cmd+Shift+G`）
 - 命令面板：**全文检索：搜索全部会话**（`Ctrl/Cmd+Shift+G`）
 
 ### 交互
 
 | 操作 | 行为 |
 | --- | --- |
-| 打开浮层 | 主界面不变暗；输入框自动聚焦并选中已有查询；标题栏按钮可再次点击关闭 |
+| 打开浮层 | 主界面不变暗；输入框自动聚焦并选中已有查询；会话顶部按钮可再次点击关闭 |
 | 输入 | 120ms 防抖调用本地 `search` RPC，结果按会话分组；新词立即清空旧结果与旧预览；旧响应按序号丢弃 |
 | `↑` / `↓` / 悬停 | 只切换选中并在**右侧详情栏**预览（120ms 防抖），不切会话；到首尾停住；仅键盘导航滚动列表 |
 | `Enter` / 点击结果 | **两段式**：第一次在右侧展开只读回放并在命中处锚定，浮层保持打开；同一条再按一次才打开会话标签并关闭浮层 |
@@ -158,11 +159,11 @@ pnpm install      # 只有开发依赖；运行时依赖为 0
 | `Esc` / 点击浮层外 | 关闭浮层（不影响右侧详情栏）；遮罩让出详情栏宽度，面板可点击/滚动 |
 | 类型筛选 | `ui.segmented` 切换全部 / 回答 / 工具 / 思考 / 提问；保持输入并回到第一条；无命中时清空预览 |
 | 搜索模式 | `ui.segmented` 切换「精确 / 智能模糊」，默认精确；精确模式保持 120ms 防抖、`search` RPC 与结果不变 |
-| 智能模糊 | 占位改为自然语言描述，350ms 防抖调用 `smartSearch`；展示 AI 理解关键词、改写、实际模型与降级/空结果原因；模型下拉与设置页共用 `smart-model` Store |
+| 智能模糊 | 占位改为自然语言描述并出现「搜索」按钮；输入停顿不自动发请求，按 Enter 或点击「搜索」才调用 `smartSearch`；展示「检索词」、实际模型与降级/空结果原因；模型下拉与设置页共用 `smart-model` Store |
 | 模型选择 | 默认每次请求跟随当前会话 composer 模型（不继承 reasoning 档位）；Settings › Plugins 可固定覆盖并持久化；否则服务端回退宿主默认模型；不静默换模型 |
-| 降级/失败 | 精筛失败显示「AI 精筛失败，以下为本地候选」；查询理解/模型/索引失败显式报错可重试；空结果说明原因 |
+| 降级/失败 | 粗筛/扩段/精筛失败显示明确降级原因与本地候选；模型/索引失败显式报错可重试；空结果说明原因 |
 | 浮层宽度 | 按窗口可用宽度计算，最宽 720px；详情栏展开/收起/拖宽时自动避让；智能模式为模型栏与元信息行预留高度 |
-| RPC 超时 | 精确/详情 35 秒（sidecar 30 秒先返回真实原因）；`smartSearch` 70 秒（内部两跳 15s/25s，候选召回 20s）；关闭浮层取消在途搜索并丢弃迟到响应 |
+| RPC 超时 | 精确/详情 35 秒（sidecar 30 秒先返回真实原因）；`smartSearch` 130 秒（粗筛 35s + 精筛 25s + 本地候选/补搜/扩段 10s×3）；关闭浮层丢弃迟到响应 |
 
 ### 详情栏
 
@@ -234,7 +235,7 @@ old/new 字符串、快照 diff、模型元数据。
 | --- | --- | --- |
 | L0 精确 | FTS5 trigram（≥3 字符）；1–2 字走短词 FTS 索引（`segment_short_fts`） | 已实现 |
 | L1 排序 | BM25 + 段/会话 RRF(k=60) | 已实现 |
-| L2 智能模糊（可选） | 宿主模型查询理解 → 本地多词 OR 粗召回（`smartCandidates`）→ 宿主模型精筛 | 已实现（`smartSearch`，默认关闭；最多 2 次模型调用） |
+| L2 智能模糊（可选） | 本地确定性拆词 → 本地多路宽召回（`smartCandidates`）→ 模型粗筛/补搜 → 本地扩段（`smartExpand`）→ 模型精筛 | 已实现（`smartSearch`，默认关闭；最多 2 次模型调用） |
 | L3 向量语义 | `opencode-mem` / 向量插件 | **未实现**（不设为必需依赖） |
 
 ### RPC
@@ -244,10 +245,11 @@ sidecar（`plugin/worker.mjs`）执行。GUI 与 TUI 复用同一精确接口；
 `Server.RpcAsync("opencode-allsearch", method, input)` 调用并解包 `{ output }`。
 
 - 精确 `search`：不变，参数 `query / limit / offset / includeReasoning / includeTools / snippetLimit`。
-- 智能 `smartSearch`：在 `plugin/smart.ts` + `plugin/index.ts` 做两段式编排；可选输入
+- 智能 `smartSearch`：在 `plugin/smart.ts` + `plugin/index.ts` 做最多两次模型调用编排；可选输入
   `model: { providerID, id, variant? }`；输出 `mode / query / terms / rewritten / candidates /
   modelUsed / degraded / reason / items`；错误类型 `model_unavailable / llm_failed / not_ready /
-  index_error`。sidecar 方法 `smartCandidates` 只做确定性 SQLite 候选召回。
+  index_error`。sidecar 方法 `smartCandidates` 做确定性多 lane 候选召回，`smartExpand` 把入选片段
+  扩展为 ≤900 字精读窗口。
 
 ---
 
@@ -276,7 +278,7 @@ sidecar（`plugin/worker.mjs`）执行。GUI 与 TUI 复用同一精确接口；
 | `--no-color` | 关闭高亮 |
 
 sidecar 子命令：`status` / `sync` / `search` / `read` / `summary` / `stream` / `serve`
-（`serve` 额外处理 server 插件内部方法 `smartCandidates`，无 CLI 入口）。
+（`serve` 额外处理 server 插件内部方法 `smartCandidates` 与 `smartExpand`，无 CLI 入口）。
 
 ```bash
 node plugin/worker.mjs status
@@ -303,7 +305,7 @@ bin/oc-allsearch          CLI 启动器（sh）
 bin/oc-allsearch.mjs      CLI 实现
 lib/                   抽取 / 索引 / 同步 / 检索 / 摘要核心
 plugin/index.ts        server 插件：RPC 注册、事件同步、智能搜索模型编排
-plugin/smart.ts        智能模糊检索纯逻辑（提示词预算、JSON 校验、两段式编排）
+plugin/smart.ts        智能模糊检索纯逻辑（本地拆词、提示词预算、JSON 校验、两次调用编排）
 plugin/gui/            Psychoscript Desktop GUI（plugin.toml + init.ts 控制器 + model.ts 纯逻辑 + types.ts + view-*.ts 渲染）
 plugin/tui.tsx         TUI 入口：路由页、键位、斜杠命令
 plugin/tui-page.tsx    TUI 路由页
@@ -320,7 +322,7 @@ docs/                  方案、交接与实现记录
 pnpm lint            # oxlint（0 告警基线）
 pnpm typecheck       # tsc --noEmit（覆盖 plugin 根下的 ts/tsx）
 pnpm typecheck:gui   # Psychoscript GUI 单独类型检查（plugin/gui/tsconfig.json）
-pnpm test            # node --test，167 项
+pnpm test            # node --test，174 项
 npm pack --dry-run   # 检查将发布的 npm 包内容
 ```
 

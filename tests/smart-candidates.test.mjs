@@ -7,6 +7,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
+  expandSmartCandidates,
   openIndex,
   readSegment,
   replaceIndexMessage,
@@ -210,6 +211,59 @@ test("smartCandidates 候选不足时用 overflowMaxPerSession 放宽单会话�
     for (const count of bySession.values()) assert.ok(count <= 4);
   }));
 
+test("smartCandidates 多 lane 融合可召回主词未命中的稀有段落", () =>
+  withIndex((db) => {
+    seed(db);
+    addSession(db, "ses_rare", "稀有主题", 4000);
+    addMessage(db, {
+      id: "msg_rare",
+      sessionId: "ses_rare",
+      time: 4000,
+      segments: [{ kind: "assistant", text: "这里记录了唯一一次量子锚点的验证结论。" }],
+    });
+    const result = smartCandidates(db, ["连接池"], {
+      limit: 24,
+      lanes: [
+        { terms: ["连接池"], weight: 1 },
+        { terms: ["量子锚点"], weight: 0.8 },
+      ],
+    });
+    assert.ok(result.candidates.some((item) => item.sessionId === "ses_rare"));
+    assert.ok(
+      result.candidates.some(
+        (item) => item.sessionId === "ses_rare" && item.snippet.includes("量子锚点"),
+      ),
+    );
+  }));
+
+test("expandSmartCandidates 围绕命中截取较长正文并保留回放原文", () =>
+  withIndex((db) => {
+    addSession(db, "ses_expand", "长文扩段", 100);
+    const fullText = `${"前缀内容".repeat(150)}关键命中词${"中间内容".repeat(150)}远端命中词${"后缀内容".repeat(150)}`;
+    addMessage(db, {
+      id: "msg_expand",
+      sessionId: "ses_expand",
+      time: 100,
+      segments: [{ kind: "assistant", text: fullText }],
+    });
+    const segmentId = db
+      .prepare("SELECT id FROM segment WHERE session_id = ? LIMIT 1")
+      .get("ses_expand").id;
+    const expanded = expandSmartCandidates(
+      db,
+      [{ segmentId }],
+      ["关键命中词", "远端命中词"],
+      { maxChars: 300 },
+    );
+    assert.equal(expanded.candidates.length, 1);
+    const item = expanded.candidates[0];
+    assert.equal(item.segmentId, Number(segmentId));
+    assert.ok(item.snippet.length <= 300);
+    assert.ok(item.snippet.includes("关键命中词") || item.snippet.includes("远端命中词"));
+    assert.ok(item.matchStart >= 0 && item.matchEnd > item.matchStart);
+    assert.equal(readSegment(db, segmentId).text, fullText);
+  }));
+
 test("smartCandidates 对零命中检索词做拆分兜底召回", () =>
   withIndex((db) => {
     addSession(db, "ses_fallback", "撤销记录", 100);
@@ -266,6 +320,11 @@ test("worker --serve 分发 smartCandidates，队列与现有 search 互不破�
   const db = openIndex(indexPath);
   seed(db);
   setMeta(db, "last_sync_at", Date.now());
+  const sampleSegmentId = Number(
+    db
+      .prepare("SELECT id FROM segment WHERE session_id = 'ses_a' ORDER BY id LIMIT 1")
+      .get().id,
+  );
   db.close();
   try {
     const env = {
@@ -280,6 +339,15 @@ test("worker --serve 分发 smartCandidates，队列与现有 search 互不破�
         params: { terms: ["增量", "向量"], limit: 5, maxPerSession: 2, maxChars: 120 },
       },
       { id: 2, method: "search", params: { query: "连接池", limit: 5 } },
+      {
+        id: 3,
+        method: "smartExpand",
+        params: {
+          items: [{ segmentId: sampleSegmentId }],
+          terms: ["索引重建"],
+          maxChars: 300,
+        },
+      },
     ];
     const res = spawnSync(process.execPath, [WORKER, "--serve"], {
       input: `${payloads.map((payload) => JSON.stringify(payload)).join("\n")}\n`,
@@ -306,6 +374,12 @@ test("worker --serve 分发 smartCandidates，队列与现有 search 互不破�
     assert.equal(exactReply.ok, true, JSON.stringify(exactReply));
     assert.equal(exactReply.result.mode, "fts");
     assert.ok(exactReply.result.items.length > 0);
+
+    const expandReply = replies.get(3);
+    assert.equal(expandReply.ok, true, JSON.stringify(expandReply));
+    assert.equal(expandReply.result.candidates.length, 1);
+    assert.ok(expandReply.result.candidates[0].snippet.includes("索引重建"));
+    assert.ok(expandReply.result.candidates[0].snippet.length <= 300);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -315,13 +389,13 @@ test("smartCandidates 时间/类型过滤下推到 LIMIT 之前，旧时间段�
   withIndex((db) => {
     addSession(db, "ses_new", "新会话", 9000);
     addSession(db, "ses_old", "旧会话", 1000);
-    // 先写入超过 perTermLimit(500) 条新片段，再写一条旧片段：旧实现短词只取 rowid 前 500 会漏掉旧命中。
+    // 先写入超过 perTermLimit(500) 条新片段，再写一条旧片段：过滤若在 LIMIT 之后会漏掉旧命中。
     addMessage(db, {
       id: "msg_new_bulk",
       sessionId: "ses_new",
       time: 9000,
       segments: Array.from({ length: 520 }, (_, index) => ({
-        kind: "assistant",
+        kind: "reasoning",
         text: `向量 新片段 ${index}`,
       })),
     });
@@ -334,5 +408,7 @@ test("smartCandidates 时间/类型过滤下推到 LIMIT 之前，旧时间段�
     const ranged = smartCandidates(db, ["向量"], { limit: 24, since: 500, until: 1500 });
     assert.equal(ranged.candidates.length, 1);
     assert.equal(ranged.candidates[0].sessionId, "ses_old");
-    assert.equal(smartCandidates(db, ["向量"], { limit: 24, until: 1500, includeReasoning: false }).candidates.some((item) => item.sessionId === "ses_old"), true);
+    const noReasoning = smartCandidates(db, ["向量"], { limit: 24, includeReasoning: false });
+    assert.equal(noReasoning.candidates.some((item) => item.sessionId === "ses_old"), true);
+    assert.equal(noReasoning.candidates.some((item) => item.kind === "reasoning"), false);
   }));
