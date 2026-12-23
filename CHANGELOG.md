@@ -79,10 +79,10 @@
   `bin/oc-allsearch`（`.mjs`）、环境变量 `OC_ALLSEARCH_*`、索引目录
   `~/.local/share/opencode-allsearch/index.db`（旧 `opencode-oc-search` 目录不再使用，可删除并
   自动重建）。
-- **中英双语规范化文档**：`README.md` 为完整英文主页，`README.zh-CN.md` 为完整中文主页，统一
-  结构（Badges / Demo / Why / Human-first UI / Smart fuzzy search / Features / Install / GUI /
-  TUI / Architecture / CLI / Development / Limitations / Changelog / License），突出以人为本的
-  界面交互与高效率大模型模糊搜索。
+- **中英双语规范化文档**：`README.md` 为完整中文主页（首要语言），`README.en.md` 为可选英文页；
+  保留 `README.zh-CN.md` 作为旧链接跳转。两份主页统一结构（Badges / Demo / Why /
+  Human-first UI / Smart fuzzy search / Features / Install / GUI / TUI / Architecture / CLI /
+  Development / Limitations / Changelog / License），突出以人为本的界面交互与高效率大模型模糊搜索。
 - **npm 发布准备**：根 `package.json` 补齐 `exports`（server / rpc / tui / gui-experimental）、
   `bin`、`files`（含 `plugin/` 与 `lib/`）、`peerDependencies`、`repository`/`homepage`/`bugs`、
   `engines`、`publishConfig` 与 `keywords`，支持 `npm pack --dry-run` 与 `opencode plugin add
