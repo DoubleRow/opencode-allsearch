@@ -1,5 +1,5 @@
 /**
- * oc-search server 插件。
+ * oc-allsearch server 插件。
  *
  * 职责：
  * - 注册 search / read / status RPC；
@@ -272,7 +272,7 @@ const SYNC_EVENT_TYPES = [
 const SYNC_EVENTS = new Set<string>(SYNC_EVENT_TYPES);
 
 export default Plugin.define({
-  id: "opencode-fine.search",
+  id: "opencode-allsearch",
   async setup(ctx) {
     const shared = acquireSidecar();
     const sidecar = shared.sidecar;
@@ -318,7 +318,7 @@ export default Plugin.define({
           })
           .catch((error: unknown) => {
             // 同步失败不影响检索：保留旧索引，下次事件或搜索时会再试。
-            console.error(`[opencode-fine.search] 事件同步失败: ${messageOf(error)}`);
+            console.error(`[opencode-allsearch] 事件同步失败: ${messageOf(error)}`);
           })
           .finally(() => {
             syncInFlight = false;
@@ -340,7 +340,7 @@ export default Plugin.define({
         }
       } catch (error) {
         if (!syncAbort.signal.aborted) {
-          console.error(`[opencode-fine.search] 事件订阅中断: ${messageOf(error)}`);
+          console.error(`[opencode-allsearch] 事件订阅中断: ${messageOf(error)}`);
         }
       }
     })();

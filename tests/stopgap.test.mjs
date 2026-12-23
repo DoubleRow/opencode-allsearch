@@ -42,7 +42,7 @@ function withEnv(fn, extra = {}) {
   const env = {
     ...process.env,
     OPENCODE_DB: join(dir, "source.db"),
-    OC_SEARCH_INDEX: join(dir, "index.db"),
+    OC_ALLSEARCH_INDEX: join(dir, "index.db"),
     NO_COLOR: "1",
     ...extra,
   };
@@ -90,7 +90,7 @@ function addSourceMessage(env, { id, seq, text }) {
 }
 
 function expireIndexSync(env) {
-  const db = new DatabaseSync(env.OC_SEARCH_INDEX);
+  const db = new DatabaseSync(env.OC_ALLSEARCH_INDEX);
   db.prepare("UPDATE meta SET value = ? WHERE key = 'last_sync_at'").run(String(Date.now() - 60_000));
   db.close();
 }
@@ -244,8 +244,8 @@ test("serve 搜索队列：被取消的排队请求跳过，其余正常应答",
   }));
 
 test("共享 sidecar：多处获取同一实例，最后一个释放后清理", async () => {
-  const previous = process.env.OC_SEARCH_SIDECAR_IDLE_MS;
-  process.env.OC_SEARCH_SIDECAR_IDLE_MS = "0";
+  const previous = process.env.OC_ALLSEARCH_SIDECAR_IDLE_MS;
+  process.env.OC_ALLSEARCH_SIDECAR_IDLE_MS = "0";
   try {
     const first = acquireSidecar();
     const second = acquireSidecar();
@@ -264,16 +264,16 @@ test("共享 sidecar：多处获取同一实例，最后一个释放后清理", 
     assert.notEqual(next, first, "最后一个引用释放后应清理，下一次重新建");
     releaseSidecar(next);
   } finally {
-    if (previous === undefined) delete process.env.OC_SEARCH_SIDECAR_IDLE_MS;
-    else process.env.OC_SEARCH_SIDECAR_IDLE_MS = previous;
+    if (previous === undefined) delete process.env.OC_ALLSEARCH_SIDECAR_IDLE_MS;
+    else process.env.OC_ALLSEARCH_SIDECAR_IDLE_MS = previous;
   }
 });
 
 test("共享 sidecar：旧版本共享实例（无 worker 签名）会在重新获取时重建", () => {
-  const key = Symbol.for("opencode-fine.search.sidecar.v1");
+  const key = Symbol.for("opencode-allsearch.sidecar.v1");
   const store = globalThis;
-  const previous = process.env.OC_SEARCH_SIDECAR_IDLE_MS;
-  process.env.OC_SEARCH_SIDECAR_IDLE_MS = "0";
+  const previous = process.env.OC_ALLSEARCH_SIDECAR_IDLE_MS;
+  process.env.OC_ALLSEARCH_SIDECAR_IDLE_MS = "0";
   try {
     const existing = store[key];
     if (existing) {
@@ -301,14 +301,14 @@ test("共享 sidecar：旧版本共享实例（无 worker 签名）会在重新�
     releaseSidecar(fresh);
     delete store[key];
   } finally {
-    if (previous === undefined) delete process.env.OC_SEARCH_SIDECAR_IDLE_MS;
-    else process.env.OC_SEARCH_SIDECAR_IDLE_MS = previous;
+    if (previous === undefined) delete process.env.OC_ALLSEARCH_SIDECAR_IDLE_MS;
+    else process.env.OC_ALLSEARCH_SIDECAR_IDLE_MS = previous;
   }
 });
 
 test("共享 sidecar：空闲宽限期内重新获取不重建", async () => {
-  const previous = process.env.OC_SEARCH_SIDECAR_IDLE_MS;
-  process.env.OC_SEARCH_SIDECAR_IDLE_MS = "30";
+  const previous = process.env.OC_ALLSEARCH_SIDECAR_IDLE_MS;
+  process.env.OC_ALLSEARCH_SIDECAR_IDLE_MS = "30";
   try {
     const first = acquireSidecar();
     releaseSidecar(first);
@@ -321,7 +321,7 @@ test("共享 sidecar：空闲宽限期内重新获取不重建", async () => {
     assert.notEqual(afterIdle, first);
     releaseSidecar(afterIdle);
   } finally {
-    if (previous === undefined) delete process.env.OC_SEARCH_SIDECAR_IDLE_MS;
-    else process.env.OC_SEARCH_SIDECAR_IDLE_MS = previous;
+    if (previous === undefined) delete process.env.OC_ALLSEARCH_SIDECAR_IDLE_MS;
+    else process.env.OC_ALLSEARCH_SIDECAR_IDLE_MS = previous;
   }
 });

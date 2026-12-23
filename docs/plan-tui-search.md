@@ -14,7 +14,7 @@
 | `plugin/package.json` | `"./tui"` 导出与 `@opentui/*`、`solid-js` 对等依赖声明 |
 | `tests/tui-model.test.mjs` | 纯函数单测（含 `pageLayout` 四组尺寸断言） |
 
-入口三通道：命令面板「全文检索（历史会话）」、斜杠 `/finesearch`（别名 `/fs`，支持 `/fs 关键词`）、键位 `<leader>f`。
+入口三通道：命令面板「全文检索（历史会话）」、斜杠 `/allsearch`（别名 `/as`，支持 `/as 关键词`）、键位 `<leader>f`。
 
 ## 2. 分阶段提交
 
@@ -30,7 +30,7 @@
 
 ## 3. 页面与交互口径
 
-**形态**：`ui.router.register({ name: "fine.search.page", render })`，`navigate({ type: "plugin", name })`
+**形态**：`ui.router.register({ name: "allsearch.page", render })`，`navigate({ type: "plugin", name })`
 打开。路由页占满主内容区（160×45 实测 root=160×45），无宿主输入框/Sidebar 干扰；随终端 `resize` 实时重排。
 
 **布局**（`pageLayout(width, height)`，纯函数）：
@@ -62,7 +62,7 @@
 「按 Ctrl+O 切回“全部”」。`Ctrl+O` 与 `Ctrl+0` 都绑定为循环切换。
 
 **状态保持**：离开页面时把 `query / filter / segmentId / view / showReasoning` 存进模块级
-`snapshot`；再次 `/fs` 无参数时恢复查询、筛选、视图与尽量恢复原命中（结果集变化导致该片段不在前
+`snapshot`；再次 `/as` 无参数时恢复查询、筛选、视图与尽量恢复原命中（结果集变化导致该片段不在前
 100 条时回退第一条）。
 
 **返回目标**：开标签页时宿主把会话放在标签里，`router.current()` 仍报 `home`；因此打开时优先取
@@ -104,7 +104,7 @@ TUI 层只有两处页面预算，全部由实测宽高换算，不写死列宽�
 10. **索引缺失不得静默**：`status.ready` 为 false 时列表区显式提示，而不是返回空结果。
 11. **共享后台服务会缓存插件特性**：长时间运行的服务里 `/api/plugin` 报
     `features={server,rpc,gui}`（缺 `tui`），TUI 根本不加载本插件。`opencode reload` 可让服务重新扫描
-    （2026-11-05 实测：reload 后 `features` 含 `tui`，`/fs` 立即出现），不必重启服务。
+    （2026-11-05 实测：reload 后 `features` 含 `tui`，`/as` 立即出现），不必重启服务。
 12. **路由页才是完整窗口**：对话框受 `xlarge=116` 宽度与高度限制；路由页 root 就是整屏，
     `width/height="100%"` 与百分比/`flexGrow` 都生效，可直接做响应式两栏。
 13. **插件页不能单独占一个标签（v2.2.5）**：`ui.tabs` 只承载会话，`router.register` 的页面只能
@@ -112,7 +112,7 @@ TUI 层只有两处页面预算，全部由实测宽高换算，不写死列宽�
     按键虽能开标签，但会在标签存储里留下关不掉的幽灵会话标签（实测出现 "Greeting" 标签，
     重启后仍在），不要走这条路。若要「同屏保留原会话」，只能用 `session.panel` 侧栏（宿主分屏），
     或接受「占当前标签 + Esc 返回」。注：2.3.0 已复测（2026-11-16，隔离实例）：插件页仍是当前标签内的路由，
-    插件路由下宿主不渲染标签栏，`ui.tabs` 只接受 sessionID，`/fs` 进出不改变 `tabs.json` 里的标签集合；
+    插件路由下宿主不渲染标签栏，`ui.tabs` 只接受 sessionID，`/as` 进出不改变 `tabs.json` 里的标签集合；
     在插件页按 `<leader>n` 会跳到新会话、把 home 显示成额外的「New session」标签，该标签不写进 `tabs.json`，
     可用 `<leader>w` 关闭，但以 home 路由重新启动时会再出现。
 14. **页面占标签时 `tabs.focus` 是空操作**：Esc 返回必须 `router.navigate(returnTo)`，
@@ -129,15 +129,15 @@ pnpm build:gui   → dist/gui-experimental.cjs 54.08 kB
 
 界面用 tmux 伪终端 + `opencode --standalone` 实跑过：
 
-- 160×45：`/fs 连接池` 带参预填、两栏、`↓` 切换且右栏跟随、`Tab` 回放（`已载 …` / `◀ 命中`）、
+- 160×45：`/as 连接池` 带参预填、两栏、`↓` 切换且右栏跟随、`Tab` 回放（`已载 …` / `◀ 命中`）、
   `PgUp` 加载更早、`Ctrl+T` 展开思考、`Ctrl+O` 筛选、`Enter` 后台标签打开且页面不动、`Esc` 回原页；
 - 100×30 / 80×24：实时 resize 后自动单栏，`Tab` 在列表/摘要/回放之间循环，无换行鬼影；
 - 会话内打开：`Esc` 回到原会话；home 打开：`Esc` 回 home。
 
 ## 7. 人工验收清单（真终端复核）
 
-1. 裸跑 `opencode` → 按 `<leader>f`（默认 `ctrl+x` 再 `f`；或 `/finesearch`、`/fs`，或命令面板）→ 进入整屏页面，右上显示「N 会话 · N 消息 · N 片段」。
-2. `/fs 连接池` → 查询框预填并立即出结果；左栏按会话分组，超长行以 `…` 截断。
+1. 裸跑 `opencode` → 按 `<leader>f`（默认 `ctrl+x` 再 `f`；或 `/allsearch`、`/as`，或命令面板）→ 进入整屏页面，右上显示「N 会话 · N 消息 · N 片段」。
+2. `/as 连接池` → 查询框预填并立即出结果；左栏按会话分组，超长行以 `…` 截断。
 3. 右栏与 GUI 详情一致：项目/时间/类型、会话标题、`[类型]` 与查询词、当时在做/解决/来源、原文命中高亮。
 4. `↑↓`（或 `Ctrl+P/N`）移动、`PgUp/PgDn` 十条一跳，左栏窗口跟随，无重叠鬼影。
 5. `Ctrl+O` 循环筛选，状态行显示当前档位；`Ctrl+U` 清空查询。

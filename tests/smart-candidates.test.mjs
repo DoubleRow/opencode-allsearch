@@ -409,7 +409,7 @@ test("worker --serve 分发 smartCandidates，队列与现有 search 互不破�
     const env = {
       ...process.env,
       OPENCODE_DB: join(dir, "unused-source.db"),
-      OC_SEARCH_INDEX: indexPath,
+      OC_ALLSEARCH_INDEX: indexPath,
     };
     const payloads = [
       {

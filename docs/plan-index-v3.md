@@ -44,7 +44,7 @@ L3 读正文   仅对 L2 判定变化的 id 执行 SELECT data → extractSegmen
 
 ## 3. 双模式写入
 
-阈值常量 `REBUILD_THRESHOLD = 2000`，可用环境变量 `OC_SEARCH_REBUILD_THRESHOLD` 覆盖（测试用）。
+阈值常量 `REBUILD_THRESHOLD = 2000`，可用环境变量 `OC_ALLSEARCH_REBUILD_THRESHOLD` 覆盖（测试用）。
 
 | 条件 | 模式 |
 | --- | --- |
@@ -143,7 +143,7 @@ ALTER TABLE message ADD COLUMN seq              INTEGER NOT NULL DEFAULT 0;
 - 分词器与 1–2 字查询（LIKE 全表扫描冷启 4.5 s 的问题留给下一阶段）；
 - 向量 / chunk / 语义 lane；
 - 事件订阅（`ctx.event.subscribe`，P2）；
-- `bin/oc-search` 直读源库那条腿。
+- `bin/oc-allsearch` 直读源库那条腿。
 
 ## 9. P2 事件层约束（2.4.6 定稿）
 

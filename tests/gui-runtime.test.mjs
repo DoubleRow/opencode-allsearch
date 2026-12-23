@@ -424,7 +424,7 @@ function createEnv(rpcHandler) {
   const services = { Server, Sessions, Servers, Layout, Tabs, System, Toast, Composer, Models, Store };
 
   const ctx = {
-    id: "opencode-fine-search",
+    id: "opencode-allsearch",
     half: "window",
     contract: "1.22",
     options: {},

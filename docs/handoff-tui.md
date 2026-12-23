@@ -15,7 +15,7 @@
 | 同步 | 会话指纹增量同步，源库只读 | `plugin/worker.mjs`（`sync()` 调 `index-db`） |
 | 检索 | L0 精确（trigram，≥3 字）+ 1–2 字 LIKE 兜底；BM25 + 段/会话 RRF | `lib/index-db.mjs` |
 | RPC | `search` / `read` / `summary` / `stream` / `status` | `plugin/rpc.ts`、`plugin/index.ts`、`plugin/worker.mjs` |
-| CLI | `status / sync / search / read / summary / stream / serve` | `bin/oc-search`、`plugin/worker.mjs` |
+| CLI | `status / sync / search / read / summary / stream / serve` | `bin/oc-allsearch`、`plugin/worker.mjs` |
 | GUI | 标题栏入口、非模态浮层、右侧详情栏、整段只读回放 | `plugin/gui.tsx` 等 |
 | 质量 | 56 项 `node:test`；`oxlint` 0 告警；`tsc --noEmit` | `tests/`、`package.json` |
 
@@ -50,7 +50,7 @@ const api = context.client.rpc(SearchRpc); // TUI 里同样可用（已核实官
 ### 2.1 数据层
 
 - **源库只读**：`new DatabaseSync(path, { readOnly: true })`。索引写独立文件
-  `~/.local/share/opencode-oc-search/index.db`（600，可删可重建）。
+  `~/.local/share/opencode-allsearch/index.db`（600，可删可重建）。
 - **索引缺失/损坏必须显式报错**，禁止返回「看似成功的空结果」。
 - **排除重内容**：`data:` URI、`write.content`、`edit.oldString/newString`、snapshot、diff。
   否则索引会膨胀到无法接受。
@@ -109,7 +109,7 @@ const api = context.client.rpc(SearchRpc); // TUI 里同样可用（已核实官
   内置 `alert/confirm/prompt/select`。
 - 路由/标签：`context.ui.router.navigate({ type: "session", sessionID })`；
   `context.ui.tabs.focus(sessionID)`（标签页启用时）。
-- 面板：`context.ui.panel.open("fine.search", { presentation })` + `session.panel` slot。
+- 面板：`context.ui.panel.open("allsearch", { presentation })` + `session.panel` slot。
 - 主题/渲染：`context.theme`、OpenTUI 元素 `<box> <text> <input> <scrollbox> <select>`。
 
 官方文档（实现前先读，别猜键位语法）：
@@ -120,7 +120,7 @@ const api = context.client.rpc(SearchRpc); // TUI 里同样可用（已核实官
 
 ### 3.3 交互设计（建议）
 
-1. **入口**：命令 `fine.search.open`，`palette: true`，`slash: { name: "finesearch", aliases: ["fs"] }`；
+1. **入口**：命令 `allsearch.open`，`palette: true`，`slash: { name: "allsearch", aliases: ["fs"] }`；
    键位先查文档与 `~/.config/opencode/cli.json` 现有绑定，避免冲突。**以 palette/slash 为兜底**。
 2. **搜索框**：自定义 dialog（`xlarge`），顶部 `<input>`，100–120ms 防抖，旧请求按 token 丢弃。
 3. **结果列**：左侧 40%，按会话分组，显示标题/项目/时间/命中片段；`↑↓` 选择，`PgUp/PgDn` 翻页。
@@ -160,7 +160,7 @@ docs/plan-tui-search.md 实现记录
 ### 3.5 验收
 
 ```bash
-cd /path/to/opencode-fine.search
+cd /path/to/opencode-allsearch
 pnpm typecheck
 pnpm lint
 pnpm test
@@ -168,7 +168,7 @@ pnpm test
 opencode
 ```
 
-- 命令面板出现「全文检索」，slash `/finesearch` 可用。
+- 命令面板出现「全文检索」，slash `/allsearch` 可用。
 - 搜一个跨会话关键词，结果可选中、预览正确、Enter 打开对应会话。
 - 回放能翻页、锚点定位、思考收起、超长条目可展开。
 - GUI 现有功能不回归（`pnpm build:gui` 仍通过）。

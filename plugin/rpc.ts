@@ -1,5 +1,5 @@
 /**
- * oc-search RPC 契约。
+ * oc-allsearch RPC 契约。
  *
  * server 的 ./index.ts 实现它；GUI 用 ctx.client.rpc(SearchRpc) 调用。
  * 只用 JSON Schema，运行时零依赖。
@@ -94,7 +94,7 @@ const smartSearchItem = {
 } as const;
 
 export const SearchRpc = Rpc.define({
-  id: "opencode-fine.search",
+  id: "opencode-allsearch",
   methods: {
     smartSearch: {
       input: {

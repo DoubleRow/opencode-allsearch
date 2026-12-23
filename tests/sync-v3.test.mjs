@@ -40,7 +40,7 @@ function withEnv(fn, extra = {}) {
   const env = {
     ...process.env,
     OPENCODE_DB: join(dir, "source.db"),
-    OC_SEARCH_INDEX: join(dir, "index.db"),
+    OC_ALLSEARCH_INDEX: join(dir, "index.db"),
     NO_COLOR: "1",
     ...extra,
   };
@@ -122,7 +122,7 @@ function seedBasic(env) {
 
 /** 索引里 (message_id, ordinal) → segment id，用于验证重建后 id 稳定。 */
 function readSegmentIds(env) {
-  const db = new DatabaseSync(env.OC_SEARCH_INDEX, { readOnly: true });
+  const db = new DatabaseSync(env.OC_ALLSEARCH_INDEX, { readOnly: true });
   const map = new Map();
   for (const row of db.prepare("SELECT id, message_id, ordinal FROM segment").all()) {
     map.set(`${row.message_id}#${row.ordinal}`, Number(row.id));
@@ -169,7 +169,7 @@ test("源库没变时走 L0 跳过且不写索引", () =>
   withEnv(({ env }) => {
     seedBasic(env);
     sync(env);
-    const indexPath = join(env.OC_SEARCH_INDEX);
+    const indexPath = join(env.OC_ALLSEARCH_INDEX);
     const before = statSync(indexPath).mtimeMs;
 
     const second = sync(env);
@@ -280,8 +280,8 @@ test("积压达到阈值时改走重建，结果与增量一致", () =>
       // 同样内容的源库用「大阈值」走增量，比对检索契约字段。
       const plainEnv = {
         ...env,
-        OC_SEARCH_INDEX: join(dir, "index-incremental.db"),
-        OC_SEARCH_REBUILD_THRESHOLD: "100000",
+        OC_ALLSEARCH_INDEX: join(dir, "index-incremental.db"),
+        OC_ALLSEARCH_REBUILD_THRESHOLD: "100000",
       };
       sync(plainEnv);
       const rebuilt = searchShape(search(env, "批量补课"));
@@ -289,7 +289,7 @@ test("积压达到阈值时改走重建，结果与增量一致", () =>
       assert.deepEqual(rebuilt, incremental);
       assert.equal(rebuilt.length, 3);
     },
-    { OC_SEARCH_REBUILD_THRESHOLD: "2" },
+    { OC_ALLSEARCH_REBUILD_THRESHOLD: "2" },
   ));
 
 test("v2 索引写打开时迁移到 v3，查询结果不变", () =>
@@ -300,7 +300,7 @@ test("v2 索引写打开时迁移到 v3，查询结果不变", () =>
     const beforeRaw = search(env, "连接池");
 
     // 手工降级成 v2：去掉 v3 的列，版本号退回 2。
-    const db = new DatabaseSync(env.OC_SEARCH_INDEX);
+    const db = new DatabaseSync(env.OC_ALLSEARCH_INDEX);
     db.exec("ALTER TABLE session DROP COLUMN seq_max");
     db.exec("ALTER TABLE session DROP COLUMN msg_count");
     db.exec("ALTER TABLE session DROP COLUMN last_msg_updated");
@@ -320,7 +320,7 @@ test("v2 索引写打开时迁移到 v3，查询结果不变", () =>
     // 迁移同样沿用旧片段 id：整份 JSON（含 segmentId）必须一致。
     assert.deepEqual(search(env, "连接池"), beforeRaw);
 
-    const upgraded = new DatabaseSync(env.OC_SEARCH_INDEX, { readOnly: true });
+    const upgraded = new DatabaseSync(env.OC_ALLSEARCH_INDEX, { readOnly: true });
     const version = upgraded.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get();
     const pending = upgraded.prepare("SELECT value FROM meta WHERE key = 'rebuild_pending'").get();
     upgraded.close();
@@ -337,7 +337,7 @@ test("重建索引保留已回填的 summary 摘要（并清理已删除会话�
       seedBasic(env);
       sync(env);
 
-      const index = new DatabaseSync(env.OC_SEARCH_INDEX);
+      const index = new DatabaseSync(env.OC_ALLSEARCH_INDEX);
       index
         .prepare(
           `INSERT INTO summary(session_id, source, project, doing, solved, model, source_hash, updated_at)
@@ -366,12 +366,12 @@ test("重建索引保留已回填的 summary 摘要（并清理已删除会话�
 
       const result = sync(env);
       assert.equal(result.mode, "rebuild");
-      const check = new DatabaseSync(env.OC_SEARCH_INDEX, { readOnly: true });
+      const check = new DatabaseSync(env.OC_ALLSEARCH_INDEX, { readOnly: true });
       const kept = check.prepare("SELECT doing, solved, source_hash FROM summary WHERE session_id = ?").get("ses_a");
       assert.deepEqual({ ...kept }, { doing: "讨论连接池", solved: "复用与超时", source_hash: "hash-a" });
       const gone = check.prepare("SELECT count(*) AS c FROM summary WHERE session_id = ?").get("ses_gone");
       assert.equal(Number(gone.c), 0);
       check.close();
     },
-    { OC_SEARCH_REBUILD_THRESHOLD: "2" },
+    { OC_ALLSEARCH_REBUILD_THRESHOLD: "2" },
   ));

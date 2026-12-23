@@ -71,7 +71,7 @@ const item = (overrides = {}) => ({
   kind: "assistant",
   ts: Date.now(),
   title: "方案调研",
-  directory: "/workspace/opencode-fine.search",
+  directory: "/workspace/opencode-allsearch",
   snippet: "使用 FTS5 trigram 建立索引",
   matchStart: 10,
   matchEnd: 16,

@@ -1,0 +1,3 @@
+#!/bin/sh
+# oc-allsearch 启动器：转发所有参数给同目录的 oc-allsearch.mjs
+exec node "$(dirname "$(readlink -f "$0")")/oc-allsearch.mjs" "$@"

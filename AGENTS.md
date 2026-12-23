@@ -1,4 +1,4 @@
-# opencode-fine.search — 项目规范
+# opencode-allsearch — 项目规范
 
 > 优先级：本文件 > `~/.config/opencode/AGENTS.md`（全局）> 模型默认行为。
 
@@ -11,7 +11,7 @@
 
 1. **GUI 插件**（OpenCode Desktop，优先）——标题栏入口 + 搜索弹窗 + 原文面板。
 2. **TUI 插件**（后续）——复用同一 RPC，只换表现层。
-3. **CLI `bin/oc-search`**（保留）——同一套检索核心，便于脚本与验收。
+3. **CLI `bin/oc-allsearch`**（保留）——同一套检索核心，便于脚本与验收。
 
 ## 红线
 
@@ -43,8 +43,8 @@
 ## 结构
 
 ```
-bin/oc-search          CLI 启动器（sh）
-bin/oc-search.mjs      CLI 实现（直接读会话库，独立于旁路索引）
+bin/oc-allsearch          CLI 启动器（sh）
+bin/oc-allsearch.mjs      CLI 实现（直接读会话库，独立于旁路索引）
 lib/extract.mjs        消息 → 片段、数据 URI 清洗、增量指纹
 lib/index-db.mjs       FTS5 schema / 建库 / 检索 / 回放（含 query 与排序）
 lib/summary.mjs        会话摘要（本项目 + opencode-mem 记忆合并）
@@ -62,7 +62,7 @@ tests/                 node --test
 > 注：增量同步（`sync`）与 stdio JSON-RPC 协议目前内嵌在 `plugin/worker.mjs`，
 > 尚未拆成独立的 `lib/sync.mjs` / `lib/protocol.mjs`。
 
-旁路索引：`~/.local/share/opencode-oc-search/index.db`（权限 600，可删可重建）。
+旁路索引：`~/.local/share/opencode-allsearch/index.db`（权限 600，可删可重建）。
 
 ## 检索约定
 
@@ -81,9 +81,9 @@ tests/                 node --test
 
 ```bash
 pnpm check                            # lint + typecheck + typecheck:gui + test
-./bin/oc-search 连接池 --limit 3      # 应命中
-./bin/oc-search 向量                   # 2 字查询应走短词索引并命中
-./bin/oc-search 不存在的词xyz          # 应输出「没有命中」且退出码 1
+./bin/oc-allsearch 连接池 --limit 3      # 应命中
+./bin/oc-allsearch 向量                   # 2 字查询应走短词索引并命中
+./bin/oc-allsearch 不存在的词xyz          # 应输出「没有命中」且退出码 1
 ```
 
 GUI 验收：`⌘⇧G` → 输入 → Enter → 会话打开 + 面板高亮命中原文。

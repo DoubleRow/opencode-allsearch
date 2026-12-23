@@ -2,8 +2,9 @@
 
 > 状态：代码、依赖对齐、自动化门禁（实施时为 135 项；当前测试数以 `pnpm test` 实跑为准）与真机入口加载已完成（干净 Desktop 进程
 > 实测标题栏放大镜按钮注册并可打开浮层；首次信任弹窗已在 OpenCode Desktop 2.6.4 由用户
-> 确认）。升级依赖或修改 `plugin/gui/*` 后修订号变化，需在 2.6.6 Desktop 重新确认信任并
+> 确认）。升级依赖或修改 `plugin/gui/*` 后修订号变化，需在 2.6.x Desktop 重新确认信任并
 > **完全退出重启**（仅点 Reload 可能不加载新窗口实例）。
+> 1.3.1 依赖对齐 2.6.7，不改 `plugin/gui/*`，无需重新确认信任。
 
 ## 1. 背景
 
@@ -22,10 +23,11 @@ OpenCode 2.6.0 起 Desktop 改用 Rune / Psychoscript GUI，旧的 legacy Electr
 | 本机宿主 | `opencode v2.6.6`；npm 最新 `@opencode/plugin` 同为 2.6.6 |
 | 依赖对齐 | `@opencode/{client,plugin,theme}` 2.6.4 → **2.6.6**；`plugin/package.json` peer `@opencode/plugin` → 2.6.6；`@opentui/*` 维持 0.9.18、`effect` 4.1.0、`solid-js` 1.9.18 |
 | 2.6.4 → 2.6.6 差异 | `@opencode/plugin` 仅版本号/依赖/一条 JSDoc 注释变化，无 API 破坏；官方 GUI 文档与 contract 仍为 **1.22** |
+| 2.6.6 → 2.6.7（1.3.1） | 宿主 `opencode v2.6.7`；插件契约 1.22 → 1.23（仅新增 `Video.SetRate`、`Audio.Position/Seek/SetRate` 等音视频 API，本项目未使用）；`@opencode/{client,plugin,theme}` 2.6.6 → **2.6.7**，peer 同步 2.6.7；`@opentui/*` 维持 0.9.18；`plugin.toml` 保持 `contract = "1.22"`（1.x 同大版本兼容、较旧契约不告警，且不改 `plugin/gui/*` 避免桌面端重新确认信任） |
 | lock / 供应链 | `pnpm install` 更新 lock；`pnpm-workspace.yaml` 的 `minimumReleaseAgeExclude` 追加 2.6.6 系列包 |
 | 官方 2.6.6 相关变化 | `GET /api/plugin/gui` 支持拉取插件文件、Web/远程 server 支持；当前本地插件路径不受影响 |
-| 包导出 | `plugin/package.json` 的 `./gui-experimental` → `./gui/plugin.toml`；`plugin/gui/plugin.toml` `id=opencode-fine-search`、`contract=1.22`、`entry=init.ts`、`capabilities=["server-rpc"]` |
-| RPC 路由 | 经本机 HTTP 实测：`POST /api/rpc/opencode-fine.search/status` body `{"input":{}}` 返回 `{"output":{…}}`；未知方法返回 HTTP 400 `RpcError`。GUI `callRpc()` 解包 `output` 并把错误 message/reason 显示到界面 |
+| 包导出 | `plugin/package.json` 的 `./gui-experimental` → `./gui/plugin.toml`；`plugin/gui/plugin.toml` `id=opencode-allsearch`、`contract=1.22`、`entry=init.ts`、`capabilities=["server-rpc"]` |
+| RPC 路由 | 经本机 HTTP 实测：`POST /api/rpc/opencode-allsearch/status` body `{"input":{}}` 返回 `{"output":{…}}`；未知方法返回 HTTP 400 `RpcError`。GUI `callRpc()` 解包 `output` 并把错误 message/reason 显示到界面 |
 | `Server.RpcAsync` | 签名 `RpcAsync<T,TInput>(rpcId, method, input?, options?)`；`ServerRequestOptions.timeout` 为秒（1–300），GUI 统一传 35，sidecar 单次上限 30 秒先返回真实超时原因 |
 | 类型检查 | `pnpm typecheck:gui` 通过（`extends @opencode/plugin/gui-experimental/tsconfig.json`） |
 | 真机探针（待用户复验） | `window.overlay` 是否稳定传 `width/height`、面板动画期 `PanelState/SideWidth` 时序、IME 组合态、`view.Memo` 真实重绘节奏 |

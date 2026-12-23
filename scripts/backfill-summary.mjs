@@ -41,8 +41,8 @@ const USAGE = `用法:
   -h, --help           显示帮助
 
 环境变量:
-  OC_SEARCH_INDEX      覆盖索引文件路径
-  OC_SEARCH_SERVICE    覆盖 service.json 路径
+  OC_ALLSEARCH_INDEX      覆盖索引文件路径
+  OC_ALLSEARCH_SERVICE    覆盖 service.json 路径
 `;
 
 function parseArgs(argv) {
@@ -78,7 +78,7 @@ function parseArgs(argv) {
 }
 
 function serviceFile() {
-  if (process.env.OC_SEARCH_SERVICE) return process.env.OC_SEARCH_SERVICE;
+  if (process.env.OC_ALLSEARCH_SERVICE) return process.env.OC_ALLSEARCH_SERVICE;
   const state = join(homedir(), ".local/state/opencode/service.json");
   const config = join(homedir(), ".config/opencode/service.json");
   try {

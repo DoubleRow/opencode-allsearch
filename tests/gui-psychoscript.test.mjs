@@ -58,7 +58,7 @@ const streamItem = (overrides = {}) => ({
 test("Psychoscript 清单与包导出符合 contract 1.22", () => {
   const root = new URL("../", import.meta.url);
   const toml = readFileSync(new URL("plugin/gui/plugin.toml", root), "utf8");
-  assert.match(toml, /^id = "opencode-fine-search"$/m);
+  assert.match(toml, /^id = "opencode-allsearch"$/m);
   assert.match(toml, /^contract = "1\.22"$/m);
   assert.match(toml, /^entry = "init\.ts"$/m);
   assert.match(toml, /^capabilities = \["server-rpc"\]$/m);
@@ -67,7 +67,7 @@ test("Psychoscript 清单与包导出符合 contract 1.22", () => {
   const pkg = JSON.parse(readFileSync(new URL("plugin/package.json", root), "utf8"));
   assert.equal(pkg.exports["./gui-experimental"], "./gui/plugin.toml");
   assert.ok(Array.isArray(pkg.files) && pkg.files.includes("gui"));
-  assert.equal(pkg.version, "1.3.0");
+  assert.equal(pkg.version, "1.4.0");
 });
 
 test("筛选与选择移动到边界停住", () => {

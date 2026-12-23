@@ -1,5 +1,5 @@
 /**
- * OpenCode Fine Search — Psychoscript Desktop GUI（contract 1.22）。
+ * AllSearch — Psychoscript Desktop GUI（contract 1.22）。
  *
  * 交互沿用旧 SolidJS GUI：
  * - 标题栏「全文」/ 命令面板 / mod+shift+g 打开非模态搜索浮层（主界面不变暗）；
@@ -10,7 +10,7 @@
  * - 详情栏：摘要按会话缓存、原文 20 行折叠/展开、上/下一条、复制原文；
  *   只读回放按消息分组、虚拟列表锚定命中、分页加载更早/更后、思考默认收起。
  *
- * 数据统一经 Server.RpcAsync("opencode-fine.search", …, { timeout }) 调 server 侧索引；
+ * 数据统一经 Server.RpcAsync("opencode-allsearch", …, { timeout }) 调 server 侧索引；
  * 视图渲染拆在同目录 view-*.ts（plugin.toml 所在目录内自包含，零构建）。
  */
 
@@ -57,7 +57,7 @@ import type { GuiState, StreamState, SummaryEntry } from "./types";
 import { renderDetail, type DetailActions } from "./view-detail";
 import { renderOverlay, type OverlayActions } from "./view-overlay";
 
-const RPC_ID = "opencode-fine.search";
+const RPC_ID = "opencode-allsearch";
 const SELECT_DEBOUNCE_MS = 120;
 const OPEN_FOCUS_RETRY_MS = 20;
 const PANEL_POLL_MS = 150;
@@ -1602,7 +1602,7 @@ export default plugin.defineWindow((ctx) => {
     id: "search",
     title: "全文检索：搜索全部会话",
     description: "打开非模态搜索浮层，主界面保持可见",
-    keywords: "search find 全文 检索 索引 fine overlay",
+    keywords: "search find 全文 检索 索引 allsearch overlay",
     group: "搜索",
     section: "general",
     bind: "mod+shift+g",
@@ -1614,7 +1614,7 @@ export default plugin.defineWindow((ctx) => {
     id: "status",
     title: "全文检索：状态与自检",
     description: "检查 sidecar 索引与全文检索状态",
-    keywords: "search index 全文 检索 索引 状态 fine",
+    keywords: "search index 全文 检索 索引 状态 allsearch",
     group: "搜索",
     section: "general",
     run: async () => {

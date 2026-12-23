@@ -1,8 +1,8 @@
 /** @jsxImportSource @opentui/solid */
 /**
- * oc-search TUI 插件（P2）。
+ * oc-allsearch TUI 插件（P2）。
  *
- * 入口：`<leader>f` / 命令面板「全文检索」 / 斜杠 `/finesearch`（别名 `/fs`）。
+ * 入口：`<leader>f` / 命令面板「全文检索」 / 斜杠 `/allsearch`（别名 `/as`）。
  * 打开的是独立路由页（见 ./tui-page），不再是 112 列的 xlarge 对话框：
  * 页面占满主内容区，左栏结果、右栏详情，随终端宽高实时重排。
  *
@@ -14,10 +14,10 @@ import type { Context, Route } from "@opencode/plugin/tui/context";
 
 import { FineSearchPage } from "./tui-page.js";
 
-const PAGE_NAME = "fine.search.page";
+const PAGE_NAME = "allsearch.page";
 
 export default Plugin.define({
-  id: "opencode-fine.search.tui",
+  id: "opencode-allsearch.tui",
   setup(context) {
     const unregister = context.ui.router.register({
       name: PAGE_NAME,
@@ -34,16 +34,16 @@ export default Plugin.define({
       mode: "global",
       commands: [
         {
-          id: "fine.search.open",
+          id: "allsearch.open",
           title: "全文检索（历史会话）",
           group: "全文检索",
           bind: "<leader>f",
           palette: true,
-          slash: { name: "finesearch", aliases: ["fs"], arguments: true },
+          slash: { name: "allsearch", aliases: ["as"], arguments: true },
           run: (input?: string) => openPage(context, input),
         },
       ],
-      bindings: ["fine.search.open"],
+      bindings: ["allsearch.open"],
     }));
 
     return unregister;
