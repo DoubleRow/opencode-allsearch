@@ -6,12 +6,22 @@
  */
 
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { accessSync, constants } from "node:fs";
+import { accessSync, constants, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const WORKER_PATH = fileURLToPath(new URL("./worker.mjs", import.meta.url));
+
+/** worker 文件签名：插件热重载后发现 worker 代码变化，就丢弃旧的常驻子进程。 */
+function workerSignature(): string {
+  try {
+    const stat = statSync(WORKER_PATH);
+    return `v2:${Math.trunc(stat.mtimeMs)}:${stat.size}`;
+  } catch {
+    return "v2:missing";
+  }
+}
 
 /** 单次 RPC 上限：sidecar 挂起时不能让调用方无限等待。 */
 const CALL_TIMEOUT_MS = 30_000;
@@ -77,6 +87,7 @@ export class Sidecar {
   #buffer = "";
   #stderrTail = "";
   #nextId = 1;
+  #workerSignature: string | null = null;
 
   call<T>(
     method: string,
@@ -88,76 +99,123 @@ export class Sidecar {
       return Promise.reject(new SidecarError("请求已取消", "aborted"));
     }
 
-    let child: ChildProcessWithoutNullStreams;
-    try {
-      child = this.#ensure();
-    } catch (error) {
-      return Promise.reject(error);
-    }
-
-    const id = this.#nextId++;
-    const timeoutMs = Math.max(1, options?.timeoutMs ?? CALL_TIMEOUT_MS);
-    return new Promise<T>((resolve, reject) => {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-
-      const onAbort = () => {
-        const pending = this.#pending.get(id);
-        if (!pending) return;
-        this.#pending.delete(id);
-        pending.cleanup();
-        try {
-          if (child.exitCode === null && !child.killed) {
-            child.stdin.write(`${JSON.stringify({ cancel: id })}\n`);
-          }
-        } catch {
-          // 子进程可能已退出；本地请求仍按取消处理。
-        }
-        reject(new SidecarError("请求已取消", "aborted"));
-      };
-
-      const cleanup = () => {
-        if (timer !== undefined) clearTimeout(timer);
-        signal?.removeEventListener("abort", onAbort);
-      };
-
-      this.#pending.set(id, {
-        resolve: (value) => {
-          cleanup();
-          resolve(value as T);
-        },
-        reject: (error) => {
-          cleanup();
-          reject(error);
-        },
-        cleanup,
-        child,
-      });
-
-      signal?.addEventListener("abort", onAbort, { once: true });
-
-      timer = setTimeout(() => {
-        if (!this.#pending.has(id)) return;
-        this.#abortHung(method);
-      }, timeoutMs);
-      timer.unref?.();
-
+    const callOnce = (): Promise<T> => {
+      let child: ChildProcessWithoutNullStreams;
       try {
-        child.stdin.write(`${JSON.stringify({ id, method, params })}\n`);
+        child = this.#ensure();
       } catch (error) {
-        this.#pending.delete(id);
-        cleanup();
-        reject(
-          new SidecarError(
-            `写入 sidecar 失败: ${error instanceof Error ? error.message : String(error)}`,
-          ),
-        );
+        return Promise.reject(error);
       }
+
+      const id = this.#nextId++;
+      const timeoutMs = Math.max(1, options?.timeoutMs ?? CALL_TIMEOUT_MS);
+      return new Promise<T>((resolve, reject) => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+
+        const onAbort = () => {
+          const pending = this.#pending.get(id);
+          if (!pending) return;
+          this.#pending.delete(id);
+          pending.cleanup();
+          try {
+            if (child.exitCode === null && !child.killed) {
+              child.stdin.write(`${JSON.stringify({ cancel: id })}\n`);
+            }
+          } catch {
+            // 子进程可能已退出；本地请求仍按取消处理。
+          }
+          reject(new SidecarError("请求已取消", "aborted"));
+        };
+
+        const cleanup = () => {
+          if (timer !== undefined) clearTimeout(timer);
+          signal?.removeEventListener("abort", onAbort);
+        };
+
+        this.#pending.set(id, {
+          resolve: (value) => {
+            cleanup();
+            resolve(value as T);
+          },
+          reject: (error) => {
+            cleanup();
+            reject(error);
+          },
+          cleanup,
+          child,
+        });
+
+        signal?.addEventListener("abort", onAbort, { once: true });
+
+        timer = setTimeout(() => {
+          if (!this.#pending.has(id)) return;
+          this.#abortHung(method);
+        }, timeoutMs);
+        timer.unref?.();
+
+        try {
+          child.stdin.write(`${JSON.stringify({ id, method, params })}\n`);
+        } catch (error) {
+          this.#pending.delete(id);
+          cleanup();
+          reject(
+            new SidecarError(
+              `写入 sidecar 失败: ${error instanceof Error ? error.message : String(error)}`,
+            ),
+          );
+        }
+      });
+    };
+
+    return callOnce().catch((error: unknown) => {
+      // 常驻 worker 版本过旧（例如热更新后缺少新 RPC 方法）：重建子进程并重试一次。
+      if (
+        error instanceof SidecarError &&
+        error.code === "unknown_method" &&
+        !signal?.aborted
+      ) {
+        const child = this.#child;
+        if (child) {
+          this.#retireChild(
+            child,
+            new SidecarError("sidecar 版本过旧，正在重建", "restarted"),
+          );
+        }
+        return callOnce();
+      }
+      throw error;
     });
   }
 
+  #retireChild(child: ChildProcessWithoutNullStreams, error: Error): void {
+    if (this.#child === child) this.#child = null;
+    this.#workerSignature = null;
+    this.#failAll(error, child);
+    // 解绑旧进程的数据监听，避免迟到响应混进新进程的解析缓冲。
+    child.stdout.removeAllListeners("data");
+    child.stderr.removeAllListeners("data");
+    this.#buffer = "";
+    try {
+      child.stdin.end();
+    } catch {
+      // 进程可能已退出。
+    }
+    try {
+      child.kill("SIGTERM");
+    } catch {
+      // 忽略。
+    }
+  }
+
   #ensure(): ChildProcessWithoutNullStreams {
+    const signature = workerSignature();
     if (this.#child && this.#child.exitCode === null && !this.#child.killed) {
-      return this.#child;
+      if (this.#workerSignature === signature) return this.#child;
+      const stale = this.#child;
+      this.#retireChild(
+        stale,
+        new SidecarError("worker.mjs 已更新，旧 sidecar 已重启", "restarted"),
+      );
     }
 
     const node = resolveNode();
@@ -175,6 +233,7 @@ export class Sidecar {
     }
 
     this.#child = child;
+    this.#workerSignature = signature;
     this.#buffer = "";
     this.#stderrTail = "";
 
@@ -255,6 +314,7 @@ export class Sidecar {
     const reason = `sidecar 超过 ${Math.round(CALL_TIMEOUT_MS / 1000)}s 未响应（${method}），已终止并将在下次调用时重建`;
     const child = this.#child;
     this.#child = null;
+    this.#workerSignature = null;
     this.#failAll(new SidecarError(reason, "timeout"), child ?? undefined);
     if (!child) return;
     try {
@@ -272,6 +332,7 @@ export class Sidecar {
   dispose() {
     const child = this.#child;
     this.#child = null;
+    this.#workerSignature = null;
     this.#failAll(new SidecarError("sidecar 已关闭", "closed"));
     if (!child) return;
     try {
@@ -302,6 +363,8 @@ export interface SharedSidecar {
   sidecar: Sidecar;
   refs: number;
   idleTimer?: ReturnType<typeof setTimeout>;
+  /** 创建/上次启动时记录的 worker 文件签名；热重载后不一致则重建 sidecar。 */
+  workerSignature?: string;
 }
 
 function sidecarStore(): Record<symbol, SharedSidecar | undefined> {
@@ -318,8 +381,9 @@ function sidecarIdleMs(): number {
 /** 取一个共享引用；所有 location 的 RPC 复用同一 worker 与同一份索引句柄。 */
 export function acquireSidecar(): SharedSidecar {
   const store = sidecarStore();
+  const signature = workerSignature();
   let shared = store[SHARED_SIDECAR_KEY];
-  if (shared) {
+  if (shared && shared.workerSignature === signature) {
     shared.refs += 1;
     if (shared.idleTimer) {
       clearTimeout(shared.idleTimer);
@@ -327,7 +391,18 @@ export function acquireSidecar(): SharedSidecar {
     }
     return shared;
   }
-  shared = { sidecar: new Sidecar(), refs: 1 };
+  if (shared) {
+    // 旧插件实例留下的共享对象（例如热重载前创建的 worker）缺少新方法或签名已过期：
+    // 丢弃并重启，避免新插件继续复用旧 worker 报「未知方法」。
+    if (shared.idleTimer) clearTimeout(shared.idleTimer);
+    if (store[SHARED_SIDECAR_KEY] === shared) delete store[SHARED_SIDECAR_KEY];
+    try {
+      shared.sidecar.dispose();
+    } catch {
+      // 旧对象可能来自不同版本的模块，清理失败不影响新建。
+    }
+  }
+  shared = { sidecar: new Sidecar(), refs: 1, workerSignature: signature };
   store[SHARED_SIDECAR_KEY] = shared;
   return shared;
 }

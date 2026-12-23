@@ -1641,26 +1641,14 @@ export default plugin.defineWindow((ctx) => {
         const options = chrome.options.length
           ? chrome.options
           : buildModelOptionsFromServices();
-        return ui.settingsList(
-          { key: "smart-model-list", w: "full", title: "大模型模糊搜索" },
-          [
-            ui.settingsRow(
-              {
-                key: "smart-model-row",
-                id: "smart-model",
-                title: "所用模型",
-                description: `默认跟随当前会话模型；当前生效：${chrome.effectiveLabel}。固定选择会持久化。`,
-              },
-              ui.select({
-                key: "smart-model-setting-select",
-                w: 260,
-                value: chrome.value,
-                options,
-                onChange: (event) => setSmartModel(String(event.value ?? "")),
-              }),
-            ),
-          ],
-        );
+        // AddSetting 的 render 只画右侧控件；标题/说明由宿主设置行渲染，避免嵌套 settingsList 撑坏布局。
+        return ui.select({
+          key: "smart-model-setting-select",
+          w: 260,
+          value: chrome.value,
+          options,
+          onChange: (event) => setSmartModel(String(event.value ?? "")),
+        });
       });
     },
   });

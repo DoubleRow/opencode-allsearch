@@ -269,6 +269,43 @@ test("共享 sidecar：多处获取同一实例，最后一个释放后清理", 
   }
 });
 
+test("共享 sidecar：旧版本共享实例（无 worker 签名）会在重新获取时重建", () => {
+  const key = Symbol.for("opencode-fine.search.sidecar.v1");
+  const store = globalThis;
+  const previous = process.env.OC_SEARCH_SIDECAR_IDLE_MS;
+  process.env.OC_SEARCH_SIDECAR_IDLE_MS = "0";
+  try {
+    const existing = store[key];
+    if (existing) {
+      try {
+        existing.sidecar.dispose();
+      } catch {
+        // 忽略。
+      }
+      delete store[key];
+    }
+    let disposed = 0;
+    store[key] = {
+      sidecar: {
+        dispose() {
+          disposed += 1;
+        },
+      },
+      refs: 3,
+    };
+    const fresh = acquireSidecar();
+    assert.equal(disposed, 1, "旧共享实例应被清理，不能继续复用旧 worker");
+    assert.equal(store[key], fresh);
+    assert.ok(fresh.workerSignature);
+    assert.notEqual(fresh.refs, 3);
+    releaseSidecar(fresh);
+    delete store[key];
+  } finally {
+    if (previous === undefined) delete process.env.OC_SEARCH_SIDECAR_IDLE_MS;
+    else process.env.OC_SEARCH_SIDECAR_IDLE_MS = previous;
+  }
+});
+
 test("共享 sidecar：空闲宽限期内重新获取不重建", async () => {
   const previous = process.env.OC_SEARCH_SIDECAR_IDLE_MS;
   process.env.OC_SEARCH_SIDECAR_IDLE_MS = "30";

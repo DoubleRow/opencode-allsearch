@@ -1789,6 +1789,7 @@ test("GUI：智能模糊开关、模型跟随/固定/默认回退、AI 关键词
     },
   };
   const settingNode = setting.render(settingView);
+  assert.equal(settingNode.type, "select");
   const settingSelect = findOne(
     settingNode,
     (node) => node.type === "select" && node.props.key === "smart-model-setting-select",
