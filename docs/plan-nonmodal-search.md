@@ -1,6 +1,6 @@
 # 非模态搜索浮层 · 实施方案（C 路线）
 
-> 状态：待执行
+> 状态：历史方案（非模态浮层已由 Psychoscript GUI 实现，当前实施记录见 `plan-gui-psychoscript.md`）
 > 取代：`docs/plan-detail-panel.md` 中「自动打开详情面板」的交互部分
 > 沿用：摘要来源、三段上下文、20 行折叠、来源徽标
 

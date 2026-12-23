@@ -79,8 +79,7 @@ tests/                 node --test
 改动后必须贴真实输出，不能口头断言：
 
 ```bash
-pnpm typecheck
-pnpm test
+pnpm check                            # lint + typecheck + typecheck:gui + test
 ./bin/oc-search 连接池 --limit 3      # 应命中
 ./bin/oc-search 向量                   # 2 字查询应走短词索引并命中
 ./bin/oc-search 不存在的词xyz          # 应输出「没有命中」且退出码 1

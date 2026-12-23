@@ -1,6 +1,6 @@
 # TUI 全文检索交接（P2）
 
-> 生成于 2026-11-05，基线分支 `feat/p1-search-overlay`（HEAD `c988b02`，领先 `origin/main` 44+ 个提交，未推送）。
+> 历史交接单：生成于 2026-11-05，基线分支 `feat/p1-search-overlay`（HEAD `c988b02`，领先 `origin/main` 44+ 个提交，未推送）。TUI 当时已实现，现状以 README 与代码为准。
 > 本文是给「下一位接手 TUI 实现的会话」的完整交接：现状、经验、任务书、验收。
 
 ---
