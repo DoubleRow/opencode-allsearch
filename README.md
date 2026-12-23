@@ -372,6 +372,15 @@ is zero-build: Desktop loads `plugin/gui/` source directly, no Vite/Electron req
 - The sidebar session list cannot be written by plugins, so there is no synchronized sidebar
   highlight while searching.
 
+## About the author
+
+I'm a journalist by trade who wandered into programming through vibecoding. Strictly speaking, I
+only play the product manager: deciding which experiences are worth getting right and which
+details shouldn't be compromised. The actual product development is fully delegated to AI.
+
+Because of that, there will inevitably be rough edges. I'll fix issues as soon as I find them, and
+I truly appreciate your understanding.
+
 ## Changelog & License
 
 See [CHANGELOG.md](./CHANGELOG.md). Licensed under [MIT](./LICENSE).
