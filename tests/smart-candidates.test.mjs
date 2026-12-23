@@ -14,6 +14,7 @@ import {
   searchSegments,
   setMeta,
   smartCandidates,
+  smartGroupedCandidates,
   upsertSession,
 } from "../lib/index-db.mjs";
 
@@ -314,6 +315,84 @@ test("smartCandidates 空词/非法入参安全返回空", () =>
     assert.ok(Array.isArray(weird.candidates));
   }));
 
+test("smartGroupedCandidates：索引过滤 df=0/泛词 + 分组加权 RRF 召回猜词命中", () =>
+  withIndex((db) => {
+    seed(db);
+    addSession(db, "ses_guess", "猜词锚点命中", 4500);
+    addMessage(db, {
+      id: "msg_guess",
+      sessionId: "ses_guess",
+      time: 4500,
+      segments: [{ kind: "assistant", text: "这是唯一一次记录量子锚点的验证结论。" }],
+    });
+    for (let index = 0; index < 22; index += 1) {
+      addSession(db, `ses_noise_${index}`, `噪声 ${index}`, 6000 + index);
+      addMessage(db, {
+        id: `msg_noise_${index}`,
+        sessionId: `ses_noise_${index}`,
+        time: 6000 + index,
+        segments: [{ kind: "assistant", text: `第 ${index} 条常见噪声记录` }],
+      });
+    }
+    const groups = [
+      { name: "base", terms: ["连接池"], weight: 2, base: true },
+      {
+        name: "must_guess",
+        terms: ["量子锚点", "不存在词", "连接池"],
+        weight: 0.9,
+      },
+      { name: "synonym_guess", terms: ["常见噪声"], weight: 0.8 },
+    ];
+    const result = smartGroupedCandidates(db, groups, {
+      limit: 96,
+      groupCap: 24,
+      sessionCap: 4,
+      commonRatio: 0.02,
+      maxChars: 200,
+      includeReasoning: true,
+    });
+    assert.ok(result.candidates.some((item) => item.sessionId === "ses_guess"));
+    assert.ok(result.terms.includes("量子锚点"));
+    assert.equal(result.terms.includes("不存在词"), false);
+    assert.equal(result.terms.includes("常见噪声"), false);
+    assert.equal(result.terms.includes("连接池"), true);
+    assert.equal(
+      result.candidates.some((item) => item.sessionId.startsWith("ses_noise_")),
+      false,
+    );
+    // 融合分数按 RRF 重算，不再使用旧 matched 累加分。
+    assert.ok(result.candidates.every((item) => item.score > 0 && item.score < 1));
+  }));
+
+test("smartGroupedCandidates：扩展词全被过滤时回退 base 召回，保持原顺序", () =>
+  withIndex((db) => {
+    seed(db);
+    const baseOnly = smartGroupedCandidates(
+      db,
+      [{ name: "base", terms: ["连接池"], weight: 2, base: true }],
+      { limit: 24, maxChars: 200 },
+    );
+    const direct = smartCandidates(db, ["连接池"], { limit: 24, maxChars: 200 });
+    assert.deepEqual(
+      baseOnly.candidates.map((item) => item.segmentId),
+      direct.candidates.map((item) => item.segmentId),
+    );
+
+    const fallback = smartGroupedCandidates(
+      db,
+      [
+        { name: "base", terms: ["连接池"], weight: 2, base: true },
+        { name: "must_guess", terms: ["完全不存在词xyz"], weight: 0.9 },
+      ],
+      { limit: 24, maxChars: 200, commonRatio: 0.02 },
+    );
+    assert.deepEqual(fallback.matched, direct.matched);
+    assert.deepEqual(
+      fallback.candidates.map((item) => item.segmentId),
+      direct.candidates.map((item) => item.segmentId),
+    );
+  }));
+
 test("worker --serve 分发 smartCandidates，队列与现有 search 互不破坏", () => {
   const dir = mkdtempSync(join(tmpdir(), "oc-smart-worker-"));
   const indexPath = join(dir, "index.db");
@@ -348,6 +427,21 @@ test("worker --serve 分发 smartCandidates，队列与现有 search 互不破�
           maxChars: 300,
         },
       },
+      {
+        id: 4,
+        method: "smartCandidates",
+        params: {
+          groups: [
+            { name: "base", terms: ["增量", "向量"], weight: 2, base: true },
+            { name: "must_guess", terms: ["不存在词xyz"], weight: 0.9 },
+          ],
+          limit: 16,
+          groupCap: 12,
+          sessionCap: 4,
+          commonRatio: 0.02,
+          maxChars: 120,
+        },
+      },
     ];
     const res = spawnSync(process.execPath, [WORKER, "--serve"], {
       input: `${payloads.map((payload) => JSON.stringify(payload)).join("\n")}\n`,
@@ -380,6 +474,11 @@ test("worker --serve 分发 smartCandidates，队列与现有 search 互不破�
     assert.equal(expandReply.result.candidates.length, 1);
     assert.ok(expandReply.result.candidates[0].snippet.includes("索引重建"));
     assert.ok(expandReply.result.candidates[0].snippet.length <= 300);
+
+    const groupedReply = replies.get(4);
+    assert.equal(groupedReply.ok, true, JSON.stringify(groupedReply));
+    assert.ok(groupedReply.result.candidates.length > 0);
+    assert.ok(groupedReply.result.candidates.every((item) => item.snippet.length <= 120));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

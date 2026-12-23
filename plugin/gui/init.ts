@@ -65,7 +65,7 @@ const PANEL_POLL_MS = 150;
 // 同时避免原先 10s 直接切断冷盘上的首次摘要/原文请求。
 const RPC_TIMEOUT_SECONDS = {
   search: 35,
-  // 最坏计划 25s + 粗筛 35s + 精筛 25s + 本地候选/扩段 10s×3，留余量让 sidecar/降级结果先回界面。
+  // 最坏猜词 20s + 精筛 45s + 本地候选/扩段 10s×2，留余量让 sidecar/降级结果先回界面。
   smartSearch: 130,
   stream: 35,
   summary: 35,

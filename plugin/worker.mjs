@@ -38,6 +38,7 @@ import {
   sessionStream,
   setMeta,
   smartCandidates,
+  smartGroupedCandidates,
   upsertSession,
   warmSearchCache,
   invalidateSearchCache,
@@ -1162,32 +1163,77 @@ async function doSearch(params = {}) {
 async function doSmartCandidates(params = {}) {
   await ensureFresh({ force: params.forceSync === true });
   const db = getIndex();
+  const normalizeLanes = (rawLanes) =>
+    Array.isArray(rawLanes)
+      ? rawLanes
+          .slice(0, 6)
+          .map((lane) => {
+            const rawTerms = Array.isArray(lane)
+              ? lane
+              : lane && typeof lane === "object" && Array.isArray(lane.terms)
+                ? lane.terms
+                : [];
+            const clean = rawTerms
+              .slice(0, 16)
+              .map((term) => String(term ?? "").trim())
+              .filter(Boolean);
+            const weight = Number(lane && typeof lane === "object" ? lane.weight : NaN);
+            return clean.length
+              ? { terms: clean, weight: Number.isFinite(weight) ? weight : undefined }
+              : null;
+          })
+          .filter(Boolean)
+      : [];
+  const groups = Array.isArray(params.groups)
+    ? params.groups
+        .slice(0, 8)
+        .map((group) => {
+          if (!group || typeof group !== "object") return null;
+          const terms = Array.isArray(group.terms)
+            ? group.terms
+                .slice(0, 16)
+                .map((term) => String(term ?? "").trim())
+                .filter(Boolean)
+            : [];
+          if (!terms.length) return null;
+          const base = group.base === true || group.name === "base";
+          const weight = Number(group.weight);
+          const lanes = normalizeLanes(group.lanes);
+          return {
+            name: String(group.name ?? "group").trim().slice(0, 32) || "group",
+            terms,
+            weight: Number.isFinite(weight) && weight > 0 ? weight : 1,
+            base,
+            ...(lanes.length && base ? { lanes } : {}),
+          };
+        })
+        .filter(Boolean)
+    : [];
+  if (groups.length) {
+    const options = {
+      limit: Number(params.limit) || undefined,
+      groupCap: Number(params.groupCap) || undefined,
+      sessionCap: Number(params.sessionCap) || undefined,
+      commonRatio: Number.isFinite(Number(params.commonRatio))
+        ? Number(params.commonRatio)
+        : undefined,
+      maxPerSession: Number(params.maxPerSession) || undefined,
+      overflowMaxPerSession: Number(params.overflowMaxPerSession) || undefined,
+      maxChars: Number(params.maxChars) || undefined,
+      since: Number(params.since) || undefined,
+      until: Number(params.until) || undefined,
+      includeReasoning: params.includeReasoning === true,
+      includeTools: params.includeTools !== false,
+    };
+    return smartGroupedCandidates(db, groups, options);
+  }
   const terms = Array.isArray(params.terms)
     ? params.terms
         .slice(0, 16)
         .map((term) => String(term ?? "").trim())
         .filter(Boolean)
     : [];
-  const lanes = Array.isArray(params.lanes)
-    ? params.lanes
-        .slice(0, 6)
-        .map((lane) => {
-          const rawTerms = Array.isArray(lane)
-            ? lane
-            : lane && typeof lane === "object" && Array.isArray(lane.terms)
-              ? lane.terms
-              : [];
-          const clean = rawTerms
-            .slice(0, 16)
-            .map((term) => String(term ?? "").trim())
-            .filter(Boolean);
-          const weight = Number(lane && typeof lane === "object" ? lane.weight : NaN);
-          return clean.length
-            ? { terms: clean, weight: Number.isFinite(weight) ? weight : undefined }
-            : null;
-        })
-        .filter(Boolean)
-    : [];
+  const lanes = normalizeLanes(params.lanes);
   if (!terms.length && !lanes.length) return { terms: [], matched: 0, candidates: [] };
   const options = {
     lanes,
@@ -1210,7 +1256,7 @@ async function doSmartExpand(params = {}) {
   await ensureFresh({ force: params.forceSync === true });
   const db = getIndex();
   const items = Array.isArray(params.items)
-    ? params.items.slice(0, 16).map((item) => {
+    ? params.items.slice(0, 24).map((item) => {
         if (typeof item === "number" || typeof item === "string") {
           return { segmentId: Number(item) };
         }
@@ -1226,7 +1272,7 @@ async function doSmartExpand(params = {}) {
         .map((term) => String(term ?? "").trim())
         .filter(Boolean)
     : [];
-  const maxChars = Math.max(120, Math.min(Number(params.maxChars) || 900, 900));
+  const maxChars = Math.max(120, Math.min(Number(params.maxChars) || 900, 1200));
   return expandSmartCandidates(db, items, terms, { maxChars });
 }
 

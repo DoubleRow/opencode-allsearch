@@ -131,11 +131,22 @@ async function setupPlugin({
   };
 }
 
-test("server 插件 smartSearch：默认模型回退、两调用编排、sidecar 参数与输出映射", async () => {
+test("server 插件 smartSearch：默认模型回退、两调用编排、猜词组 sidecar 参数与输出映射", async () => {
   const env = await setupPlugin({
     generate(input) {
+      if (input.prompt.includes("查询猜词助手")) {
+        assert.match(input.prompt, /用户查询：上次索引重建很慢/);
+        return JSON.stringify({
+          intent: "查找索引重建慢的解决过程",
+          must_guess: ["索引重建"],
+          synonym_guess: ["增量同步"],
+          alt_queries: ["索引重建 并发"],
+          hypothetical: "把同步改成后台任务。",
+        });
+      }
       assert.match(input.prompt, /用户原始查询：上次索引重建很慢/);
       assert.match(input.prompt, /精筛器/);
+      assert.match(input.prompt, /检索意图：查找索引重建慢的解决过程/);
       assert.match(input.prompt, /1\. \[assistant\]/);
       return JSON.stringify({ results: [{ id: 2, reason: "解释了解决过程" }] });
     },
@@ -150,7 +161,7 @@ test("server 插件 smartSearch：默认模型回退、两调用编排、sidecar
     assert.equal(output.degraded, false);
     assert.ok(output.terms.includes("索引"));
     assert.ok(output.terms.includes("重建"));
-    assert.deepEqual(output.rewritten, []);
+    assert.deepEqual(output.rewritten, ["索引重建 并发"]);
     assert.equal(output.candidates, 2);
     assert.deepEqual(output.modelUsed, {
       providerID: "opencode-go",
@@ -161,42 +172,62 @@ test("server 插件 smartSearch：默认模型回退、两调用编排、sidecar
     assert.equal(output.items[0].segmentId, 2);
     assert.equal(output.items[0].reason, "解释了解决过程");
     assert.equal(env.modelDefaultCalls.length, 1);
-    assert.equal(env.generateCalls.length, 1);
-    assert.deepEqual(env.generateCalls[0].input.model, {
-      providerID: "opencode-go",
-      id: "deepseek-v4.1-flash",
-    });
-    assert.ok(env.generateCalls[0].options.signal instanceof AbortSignal);
+    assert.equal(env.generateCalls.length, 2);
+    assert.match(env.generateCalls[0].input.prompt, /查询猜词助手/);
+    assert.match(env.generateCalls[1].input.prompt, /精筛器/);
+    for (const call of env.generateCalls) {
+      assert.deepEqual(call.input.model, {
+        providerID: "opencode-go",
+        id: "deepseek-v4.1-flash",
+      });
+      assert.ok(call.options.signal instanceof AbortSignal);
+    }
+    assert.equal(env.state.calls.some((call) => call.method === "search"), false);
     const sidecarCall = env.state.calls.find((call) => call.method === "smartCandidates");
     assert.ok(sidecarCall);
-    assert.ok(sidecarCall.params.terms.includes("索引"));
-    assert.ok(sidecarCall.params.terms.includes("重建"));
-    assert.equal(sidecarCall.params.terms.length <= 16, true);
-    assert.equal(sidecarCall.params.limit, 64);
+    assert.equal(sidecarCall.params.limit, 96);
+    assert.equal(sidecarCall.params.groupCap, 24);
+    assert.equal(sidecarCall.params.sessionCap, 4);
+    assert.equal(sidecarCall.params.commonRatio, 0.02);
     assert.equal(sidecarCall.params.maxPerSession, 2);
     assert.equal(sidecarCall.params.overflowMaxPerSession, 4);
     assert.equal(sidecarCall.params.maxChars, 200);
-    assert.ok(Array.isArray(sidecarCall.params.lanes));
-    assert.equal(sidecarCall.params.lanes.length, 1);
-    assert.deepEqual(sidecarCall.params.lanes[0], {
-      terms: sidecarCall.params.terms,
-      weight: 1,
-    });
     assert.equal(sidecarCall.params.includeReasoning, true);
     assert.equal(sidecarCall.params.includeTools, true);
     assert.equal(sidecarCall.options.timeoutMs, 10_000);
+    const groups = sidecarCall.params.groups;
+    assert.ok(Array.isArray(groups));
+    assert.equal(groups[0].name, "base");
+    assert.equal(groups[0].base, true);
+    assert.equal(groups[0].weight, 2);
+    assert.ok(groups[0].terms.includes("索引"));
+    assert.ok(groups[0].terms.includes("重建"));
+    assert.equal(groups[0].terms.length <= 16, true);
+    assert.ok(Array.isArray(groups[0].lanes));
+    assert.equal(groups[0].lanes.length, 1);
+    assert.deepEqual(groups[0].lanes[0], {
+      terms: groups[0].terms,
+      weight: 1,
+    });
+    assert.deepEqual(
+      groups.slice(1).map((group) => group.name),
+      ["must_guess", "synonym_guess", "alt_queries#1", "hypothetical"],
+    );
+    assert.equal(groups[1].terms[0], "索引重建");
+    assert.equal(groups[1].weight, 0.9);
+
     const expandCall = env.state.calls.find((call) => call.method === "smartExpand");
     assert.ok(expandCall);
     assert.deepEqual(expandCall.params.items, [{ segmentId: 1 }, { segmentId: 2 }]);
     assert.ok(expandCall.params.terms.includes("索引"));
-    assert.equal(expandCall.params.maxChars, 900);
+    assert.ok(expandCall.params.terms.includes("索引重建"));
+    assert.equal(expandCall.params.maxChars, 1200);
     assert.equal(expandCall.options.timeoutMs, 10_000);
-    assert.equal(env.state.calls.some((call) => call.method === "search"), false);
 
     // 第二次同查询命中结果缓存：不再调用模型与 sidecar。
     const cached = await env.call({ query: "上次索引重建很慢怎么解决", limit: 10, includeReasoning: true });
     assert.deepEqual(cached, output);
-    assert.equal(env.generateCalls.length, 1);
+    assert.equal(env.generateCalls.length, 2);
     assert.equal(env.state.calls.filter((call) => call.method === "smartCandidates").length, 1);
   } finally {
     await env.cleanup();
@@ -205,7 +236,10 @@ test("server 插件 smartSearch：默认模型回退、两调用编排、sidecar
 
 test("server 插件 smartSearch：显式模型覆盖默认模型且不继承 variant", async () => {
   const env = await setupPlugin({
-    generate() {
+    generate(input) {
+      if (input.prompt.includes("查询猜词助手")) {
+        return JSON.stringify({ intent: "连接池", must_guess: ["连接池"] });
+      }
       return '{"results":[{"id":1,"reason":"相关"}]}';
     },
   });
@@ -215,12 +249,19 @@ test("server 插件 smartSearch：显式模型覆盖默认模型且不继承 var
       model: { providerID: "deepseek", id: "deepseek-flash" },
     });
     assert.equal(output.items.length, 1);
+    assert.equal(output.degraded, false);
     assert.equal(env.modelDefaultCalls.length, 0);
+    assert.equal(env.generateCalls.length, 2);
     assert.deepEqual(env.generateCalls[0].input.model, {
       providerID: "deepseek",
       id: "deepseek-flash",
     });
+    assert.deepEqual(env.generateCalls[1].input.model, {
+      providerID: "deepseek",
+      id: "deepseek-flash",
+    });
     assert.equal("variant" in env.generateCalls[0].input.model, false);
+    assert.equal("variant" in env.generateCalls[1].input.model, false);
     assert.deepEqual(output.modelUsed, {
       providerID: "deepseek",
       id: "deepseek-flash",
@@ -232,11 +273,14 @@ test("server 插件 smartSearch：显式模型覆盖默认模型且不继承 var
       model: { providerID: "deepseek", id: "deepseek-flash", variant: "high" },
     });
     assert.equal(withVariant.degraded, false);
-    assert.deepEqual(env.generateCalls[1].input.model, {
-      providerID: "deepseek",
-      id: "deepseek-flash",
-      variant: "high",
-    });
+    assert.equal(env.generateCalls.length, 4);
+    for (const call of env.generateCalls.slice(2)) {
+      assert.deepEqual(call.input.model, {
+        providerID: "deepseek",
+        id: "deepseek-flash",
+        variant: "high",
+      });
+    }
   } finally {
     await env.cleanup();
   }
@@ -255,7 +299,10 @@ test("server 插件 smartSearch：无默认模型/未就绪/精筛失败降级�
   }
 
   const env = await setupPlugin({
-    generate() {
+    generate(input) {
+      if (input.prompt.includes("查询猜词助手")) {
+        return JSON.stringify({ intent: "索引重建", must_guess: ["索引重建"] });
+      }
       return "not json";
     },
   });
