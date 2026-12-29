@@ -41,7 +41,7 @@ import {
 /** 完整结果缓存：仅缓存未降级的成功结果。 */
 const SMART_RESULT_CACHE_TTL_MS = 5 * 60_000;
 const SMART_RESULT_CACHE_MAX = 32;
-const SMART_CANDIDATES_CALL_TIMEOUT_MS = 10_000;
+const SMART_CANDIDATES_CALL_TIMEOUT_MS = 30_000;
 
 /** sync 可能触发整轮重建（本机实测 21k 段 ~27s），放宽到 5 分钟。 */
 const SYNC_CALL_TIMEOUT_MS = 300_000;
@@ -375,9 +375,34 @@ export default Plugin.define({
           signal?: AbortSignal,
         ): Promise<SmartCandidateResult> => {
           try {
-            return await sidecar.call<SmartCandidateResult>(method, payload, signal, {
+            const result = await sidecar.call<SmartCandidateResult>(method, payload, signal, {
               timeoutMs: SMART_CANDIDATES_CALL_TIMEOUT_MS,
             });
+            if (process.env.OC_ALLSEARCH_VERBOSE === "1" && result?.stats) {
+              console.error(
+                `[opencode-allsearch] ${method} 耗时 ${JSON.stringify(result.stats)}`,
+              );
+            }
+            return result;
+          } catch (error) {
+            if (isAbortedLike(error)) {
+              throw new SmartSearchError("aborted", messageOf(error));
+            }
+            if (isNotReady(error)) {
+              throw new SmartSearchError("not_ready", messageOf(error));
+            }
+            throw new SmartSearchError("index_error", messageOf(error));
+          }
+        };
+        const getRevision = async (signal?: AbortSignal): Promise<string> => {
+          try {
+            const result = await sidecar.call<{ revision?: unknown }>(
+              "revision",
+              {},
+              signal,
+              { timeoutMs: SMART_CANDIDATES_CALL_TIMEOUT_MS },
+            );
+            return String(result?.revision ?? "0");
           } catch (error) {
             if (isAbortedLike(error)) {
               throw new SmartSearchError("aborted", messageOf(error));
@@ -393,6 +418,7 @@ export default Plugin.define({
             params,
             {
               resolveModel: (requested) => resolveSmartModel(ctx, requested),
+              getRevision: () => getRevision(context.signal),
               generateText: (model, prompt, timeoutMs, signal) =>
                 generateSmartText(ctx, model, prompt, timeoutMs, signal),
               fetchCandidates: async (plan, searchParams, signal) =>
@@ -418,19 +444,32 @@ export default Plugin.define({
                   },
                   signal,
                 ),
-              expandCandidates: async (candidates, plan, _searchParams, signal) =>
-                callSmartSidecar(
+              expandCandidates: async (candidates, plan, searchParams, signal, hitTerms) => {
+                const terms = [
+                  ...new Set([...(hitTerms ?? []), ...planExcerptTerms(plan)]),
+                ].slice(0, 48);
+                return callSmartSidecar(
                   "smartExpand",
                   {
                     items: candidates.map((candidate) => ({
                       segmentId: candidate.segmentId,
                     })),
-                    terms: planExcerptTerms(plan),
+                    terms,
                     maxChars: SMART_DETAIL_CANDIDATE_CHARS,
+                    includeReasoning: searchParams.includeReasoning,
+                    includeTools: searchParams.includeTools,
                   },
                   signal,
-                ),
+                );
+              },
               resultCache,
+              onStage: (metrics) => {
+                if (process.env.OC_ALLSEARCH_VERBOSE === "1") {
+                  console.error(
+                    `[opencode-allsearch] smartStage ${JSON.stringify(metrics)}`,
+                  );
+                }
+              },
             },
             context.signal,
           );

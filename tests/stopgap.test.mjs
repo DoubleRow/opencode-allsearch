@@ -13,6 +13,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
+import { acquireLock } from "../lib/lock.mjs";
 import { acquireSidecar, releaseSidecar } from "../plugin/sidecar.ts";
 
 const WORKER = fileURLToPath(new URL("../plugin/worker.mjs", import.meta.url));
@@ -240,6 +241,74 @@ test("serve 搜索队列：被取消的排队请求跳过，其余正常应答",
       assert.equal(c.result.items.length, 1);
     } finally {
       await sidecar.close();
+    }
+  }));
+
+test("外部 CLI 增量同步后，常驻 worker 的 revision 与智能候选自动更新", () =>
+  withEnv(async ({ env }) => {
+    const db = seedSource(env);
+    db.close();
+    sync(env);
+    const sidecar = startServe(env);
+    try {
+      const rev1 = await sidecar.call("revision", {});
+      assert.equal(rev1.ok, true);
+      const revision1 = String(rev1.result.revision);
+      const warm = await sidecar.call("warm", {});
+      assert.equal(warm.ok, true);
+      const before = await sidecar.call("smartCandidates", { terms: ["语义标记"], limit: 10 });
+      assert.equal(before.ok, true);
+      assert.equal(before.result.candidates.length, 0);
+
+      addSourceMessage(env, { id: "msg_ext_rev", seq: 3, text: "外部增量语义标记内容" });
+      const external = run(env, ["sync", "--json"]);
+      assert.equal(external.status, 0, external.stderr);
+      assert.equal(JSON.parse(external.stdout).mode, "incremental");
+
+      const rev2 = await sidecar.call("revision", {});
+      assert.equal(rev2.ok, true);
+      assert.notEqual(String(rev2.result.revision), revision1, "成功同步应递增 index_revision");
+      const after = await sidecar.call("smartCandidates", { terms: ["语义标记"], limit: 10 });
+      assert.equal(after.ok, true, JSON.stringify(after));
+      assert.ok(after.result.candidates.length >= 1, "外部同步新增片段应被智能候选看到");
+      assert.match(after.result.candidates[0].snippet, /语义标记/);
+    } finally {
+      await sidecar.close();
+    }
+  }));
+
+test("摘要写入与同步锁串行：持锁期间 summary 等待，释放后正常落库", () =>
+  withEnv(async ({ env }) => {
+    const db = seedSource(env);
+    db.close();
+    sync(env);
+    const lock = await acquireLock(`${env.OC_ALLSEARCH_INDEX}.lock`, { timeoutMs: 2000 });
+    let finished = false;
+    const child = spawn(process.execPath, [WORKER, "summary", "ses_a", "--json"], {
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    child.stdout.resume();
+    child.stderr.resume();
+    const done = new Promise((resolve) => {
+      child.on("close", (code) => {
+        finished = true;
+        resolve(code);
+      });
+    });
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 180));
+      assert.equal(finished, false, "持锁期间 summary 写入必须等待");
+      lock.release();
+      const code = await done;
+      assert.equal(code, 0);
+      const index = new DatabaseSync(env.OC_ALLSEARCH_INDEX, { readOnly: true });
+      const row = index.prepare("SELECT source FROM summary WHERE session_id = ?").get("ses_a");
+      index.close();
+      assert.equal(String(row?.source), "auto", "释放锁后摘要应写入索引");
+    } finally {
+      lock.release();
+      if (!finished) child.kill("SIGKILL");
     }
   }));
 

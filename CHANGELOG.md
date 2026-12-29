@@ -4,6 +4,45 @@
 新增能力走 MINOR，破坏性变更走 MAJOR。每个正式版本发布时同步更新 `package.json` 与 `plugin/package.json`
 的 `version`，并把「未发布」段落切成带日期的版本标题。条目按 `新增 / 变更 / 修复 / 移除 / 性能 / 文档` 归类。
 
+## 1.6.0 — 2026-12-29
+
+合并三个优化阶段：sidecar 稳定性、索引同步一致性与智能模糊检索质量提升。保持运行时零依赖、不改索引 schema、不写源库；智能搜索仍单查询最多 2 次模型调用、24 条 × 1200 字精读上限、猜词 2k / 精筛 36k / 累计 45k prompt 预算，不做本地向量推理。
+
+### 新增
+
+- **sidecar 超时隔离与分组召回优化**：智能召回/扩段调用超时由固定 10 秒调整为 30 秒，超时只取消当前请求并通知 worker 跳过未开始任务，不再立即终止共享 worker 并连累精确搜索/摘要/回放等并发请求；仅当超时后宽限期仍无任何 stdout 输出时才由看门狗重启进程。df 校验只做无序阈值计数，同一次分组召回共享词项缓存，各组先完成加权 RRF 融合，只为最终选中的候选读取正文并生成 excerpt；`OC_ALLSEARCH_VERBOSE=1` 输出 `queueWaitMs / execMs / termQueries / dfQueries / hydratedCandidates / snippetChars` 诊断。
+- **抽取与同步一致性**：工具 `state.output` 入库；`input.content` 不再全局排除，仅排除 `write.input.content`；part 行无正文时回退内联正文，part 有正文仍优先；part 水位变化但消息行指纹未变时按 part 时间戳补抽相关消息，part 删除/数量减少保守重抽，完成写入后才提交新水位。
+- **缓存代次与跨进程写协议**：成功增量同步/重建递增 `meta.index_revision`，`segment_meta` 内存缓存按 revision 重新加载，智能结果缓存键加入 revision，结束时代次变化不写缓存；新增 `lib/lock.mjs`，同步/重建、worker 摘要写入与 `scripts/backfill-summary.mjs` 共用带 owner token 的锁，存活 PID 不因超时被抢锁，重建读取旧摘要失败时中止并保留旧索引，WAL/SHM 先改名退役再清理，sidecar 关停时对隔离同步子进程 SIGTERM→SIGKILL 并等待退出。
+- **有界消息邻域扩段**：`expandSmartCandidates` 保留锚点片段，并附带同消息其他片段、前一条用户提问与后一条助手结论（带角色与时间），每条仍 ≤1200 字；相邻消息查询用 `substr` 限制读取长度，不读取整段会话。
+- **精读会话配额与排序**：`selectSmartFinalists` 按宽召回会话置信顺序分配名额（前 2 个会话各最多 4 条、随后 4 个会话各 2 条、其余 1 条），会话内按时间/角色排序；精筛 prompt 增加会话编号与分组说明。
+- **实际命中组/词输出**：sidecar 召回返回 `hitTerms` 与 `hitGroups`（只统计真正进入最终候选的分组与词，含零命中拆分派生词）；`smartSearch` RPC 输出新增 `hitTerms` / `hitGroups`，GUI 显示「实际命中」并将实际命中词纳入列表/详情高亮。
+- **分阶段指标**：`executeSmartSearch` 支持 `onStage` 回调输出 `broad / finalists / expanded / included / picks / plannerPromptChars / finePromptChars / degraded`；server 插件在 `OC_ALLSEARCH_VERBOSE=1` 时打印 `smartStage` 日志，便于复跑评测。
+
+### 变更
+
+- `lib/index-db.mjs`：`smartCandidates` 单组候选上限由 64 统一到 96；分组与单组召回均延后到最终候选再读正文（保留派生词 excerpt 定位）；零命中拆分派生词参与命中词输出与高亮。
+- `plugin/smart.ts`：索引 revision 纳入缓存键与写回校验；新增请求级 `localDateString` 供猜词与精筛共用；精筛解析移除 `segmentId` 序号别名；扩段失败保留降级原因并继续用短候选执行精筛；扩段调用会收到实际命中词（优先于计划词用于定位）。
+- `plugin/index.ts`：`smartSearch` 接入 sidecar `revision` 校验与 30 秒智能调用超时；扩段透传 `includeReasoning` / `includeTools`；`OC_ALLSEARCH_VERBOSE=1` 输出分阶段指标。
+- `plugin/worker.mjs`：`smartExpand` 透传扩段上下文过滤与统计；同步/摘要/重建路径统一使用写锁与退出清理。
+
+### 修复
+
+- sidecar 单请求超时不再误杀共享进程；审计发现的分组重复计数、未选中候选提前读正文等性能问题修复。
+- base-only / 单组召回路径不再在 64 条处截断，与分组路径统一 96 条。
+- 派生词命中不再因只用原始查询词定位而丢失 snippet 位置与高亮。
+- 扩段失败不再直接跳过第 2 次精筛；降级原因仍保留在结果说明中。
+- 模型若把 `segmentId` 当 1-based 序号返回会被拒绝，不再把片段 id 映射到错误候选。
+- 猜词与精筛的「当前日期」改为请求开始时计算的本地日期，避免 UTC 日界线导致两阶段不一致。
+- 修复抽取缺字段、part-only 同步漏索引、索引换代缓存陈旧、后台同步与在途搜索缓存竞态、跨进程写锁误抢与重建失败丢失旧索引等问题。
+
+### 测试
+
+- 合并覆盖：sidecar 超时隔离/挂死看门狗、分组词项去重与最终候选 hydrate、同步锁/外部增量刷新/摘要锁/重建摘要保护/回填换代、抽取与 part 水位、邻域扩段、会话配额与会话内排序、base-only 96 上限、派生词 excerpt/高亮/命中词、实际命中组/词透传、扩段失败继续精筛、`segmentId` 解析拒绝、请求级本地日期跨时区、分阶段指标回调与 GUI 展示/高亮；测试总数 **199**。
+
+### 文档
+
+- 中英 README、`docs/plan-smart-search.md`、`docs/plan-index-v3.md`、`AGENTS.md`（随机无命中验收词）同步新流程、RPC 输出字段、降级语义与诊断/指标说明。
+
 ## 1.5.0 — 2026-12-23
 
 智能模糊搜索从「本地拆词 → 模型粗筛/补搜 → 模型精筛」升级为「模型猜词（查询理解）→ 本地索引校验与分组加权 RRF 宽召回 → 本地扩段 → 模型精筛」，保持单查询最多 2 次宿主模型调用，并保留猜词失败回退本地拆词的显式降级语义。

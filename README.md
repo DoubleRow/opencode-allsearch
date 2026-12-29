@@ -3,9 +3,9 @@
 [English](./README.en.md) | 简体中文
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](#变更记录与许可)
-![Version](https://img.shields.io/badge/version-1.5.0-blue)
+![Version](https://img.shields.io/badge/version-1.6.0-blue)
 ![OpenCode](https://img.shields.io/badge/OpenCode-2.6.7-2f6fed)
-![Tests](https://img.shields.io/badge/tests-176%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-199%20passing-brightgreen)
 ![Runtime deps](https://img.shields.io/badge/runtime%20deps-0-lightgrey)
 
 > **以人为本的 OpenCode 全会话搜索。** 搜遍过去每一段对话——用户提问、助手回复、思考过程与工具
@@ -63,17 +63,25 @@ AllSearch 的设计核心是**让人保持在自己的操作流里**，而不是
   3. **索引校验 + 分组宽召回**：sidecar 先确定性过滤猜词（去重、丢弃与原查询重复、丢弃 `df=0`
      与命中片段超过索引总量 2% 的泛词），再按组分别检索（`base` 2.0、`must_guess` 0.9、
      `synonym_guess` 0.8、`alt_queries` 0.65、`hypothetical` 0.45）；每组最多取 24 条，按
-     `weight×RRF(k=60)` 融合为最多 96 条短片段（≤200 字），融合后每会话最多 4 条；支持类型过滤、
-     0 命中词拆分兜底；不新增 schema、不写源库。
-  4. **本地扩段**：`smartExpand` 只读前 24 条，围绕多命中密度最高窗口截取 ≤1200 字正文。
+     `weight×RRF(k=60)` 融合为最多 96 条短片段（≤200 字，单组与分组路径统一上限 96），融合后每
+     会话最多 4 条；支持类型过滤、0 命中词拆分兜底（派生词参与 excerpt 定位与高亮）；返回经索引
+     校验与正文确认的实际命中组/词（`hitGroups` / `hitTerms`）；不新增 schema、不写源库。
+  4. **会话配额 + 有界邻域扩段**：精读名额按会话置信度分层（前 2 个会话各最多 4 条、随后 4 个
+     会话各 2 条、其余 1 条），会话内按时间/角色排序；`smartExpand` 保留锚点片段，附带同消息其他
+     片段、前一条用户提问与后一条助手结论（带角色与时间），每条仍 ≤1200 字、总候选 ≤24 条，不读
+     整段会话。
   5. **模型精筛（第 2 次模型调用，超时 45s）**：携带原始查询、猜词意图/高置信词/同义词/改写与
-     扩展片段，返回 ≤20 条结果与 ≤24 字理由；精筛 prompt ≤36,000 字符，单查询累计 ≤45,000 字符。
+     按会话编号组织的扩展片段，返回 ≤20 条结果与 ≤24 字理由；精筛 prompt ≤36,000 字符，单查询累计
+     ≤45,000 字符；精筛编号只接受 1-based 候选序号（不接受 `segmentId`）。请求开始时计算一次本地
+     日期供猜词与精筛共用。
 - **模型选择**：插件设置固定覆盖（`smart-model` 全局 Store，重启保留）> 当前会话
   `Composer.Model()` > 服务端 `ctx.model.default()`；不继承 reasoning 档位，不静默换模型。
+- **本地召回效率与超时隔离**：索引校验只按阈值取无序计数、不排序；同一次分组召回共享词项缓存；各组先融合，最终候选才读取正文。`smartCandidates/smartExpand` 单请求超时（30s）只取消当前调用，不杀共享 worker；仅在宽限期内仍无输出时重启。`OC_ALLSEARCH_VERBOSE=1` 输出 `queueWaitMs/execMs/termQueries/dfQueries/hydratedCandidates`。
 - **缓存与失败语义**：完整成功且未降级结果使用 5 分钟 TTL LRU 缓存（不缓存降级结果）；
-  猜词失败回退本地拆词并明确标注；精筛/扩段失败、超时或非法 JSON → `degraded=true` 返回本地候选
-  并明确标注；模型不可用 → `model_unavailable`；索引未就绪/损坏 → `not_ready` / `index_error`；
-  合法空结果说明原因。
+  猜词失败回退本地拆词并明确标注；扩段失败/超时保留降级原因，但仍用短候选继续精筛；精筛失败、
+  超时或非法 JSON → `degraded=true` 返回本地候选并明确标注；模型不可用 → `model_unavailable`；
+  索引未就绪/损坏 → `not_ready` / `index_error`；合法空结果说明原因。`OC_ALLSEARCH_VERBOSE=1`
+  可输出 broad → finalists → expanded → included → picks 分阶段指标。
 - **隐私边界**：不发送整库或全量正文，不使用本地向量推理或 opencode-mem，不调用其他外部服务；
   精确搜索全程离线。
 
@@ -98,11 +106,11 @@ AllSearch 的设计核心是**让人保持在自己的操作流里**，而不是
 
 ### npm 包（尚未发布）
 
-`opencode-allsearch@1.5.0` 目前**尚未发布到 npm registry**（查询返回 HTTP 404）。包配置已就绪、
+`opencode-allsearch@1.6.0` 目前**尚未发布到 npm registry**（查询返回 HTTP 404）。包配置已就绪、
 运行时零依赖，但发布前请直接使用下方「本地检出」；发布后的目标用法为：
 
 ```bash
-opencode plugin add opencode-allsearch@1.5.0
+opencode plugin add opencode-allsearch@1.6.0
 ```
 
 发布后也可在 OpenCode 配置中写入包名：
@@ -166,11 +174,11 @@ pnpm install      # 只有开发依赖；运行时依赖为 0
 | `Esc` / 点击浮层外 | 关闭浮层（不影响右侧详情栏）；遮罩让出详情栏宽度，面板可点击/滚动 |
 | 类型筛选 | `ui.segmented` 切换全部 / 回答 / 工具 / 思考 / 提问；保持输入并回到第一条；无命中时清空预览 |
 | 搜索模式 | `ui.segmented` 切换「精确 / 智能模糊」，默认精确；精确模式保持 120ms 防抖、`search` RPC 与结果不变 |
-| 智能模糊 | 占位改为自然语言描述并出现「搜索」按钮；输入停顿不自动发请求，按 Enter 或点击「搜索」才调用 `smartSearch`；展示「检索词」、实际模型与降级/空结果原因；模型下拉与设置页共用 `smart-model` Store |
+| 智能模糊 | 占位改为自然语言描述并出现「搜索」按钮；输入停顿不自动发请求，按 Enter 或点击「搜索」才调用 `smartSearch`；展示「检索词」、实际命中分组/词、实际模型与降级/空结果原因；实际命中词（含拆分派生词）参与列表与详情高亮；模型下拉与设置页共用 `smart-model` Store |
 | 模型选择 | 默认每次请求跟随当前会话 composer 模型（不继承 reasoning 档位）；Settings › Plugins 可固定覆盖并持久化；否则服务端回退宿主默认模型；不静默换模型 |
-| 降级/失败 | 猜词失败回退本地拆词并标注「AI 猜词失败」；扩段/精筛失败显示明确降级原因与本地候选；模型/索引失败显式报错可重试；空结果说明原因 |
+| 降级/失败 | 猜词失败回退本地拆词并标注「AI 猜词失败」；扩段失败保留原因并用短候选继续精筛；精筛失败显示明确降级原因与本地候选；模型/索引失败显式报错可重试；空结果说明原因 |
 | 浮层宽度 | 按窗口可用宽度计算，最宽 720px；详情栏展开/收起/拖宽时自动避让；智能模式为模型栏与元信息行预留高度 |
-| RPC 超时 | 精确/详情 35 秒（sidecar 30 秒先返回真实原因）；`smartSearch` 130 秒（猜词 20s + 精筛 45s + 本地召回/扩段 10s×2）；关闭浮层丢弃迟到响应 |
+| RPC 超时 | 精确/详情 35 秒（sidecar 30 秒先返回真实原因）；`smartSearch` 130 秒（猜词 20s + 精筛 45s + 本地召回/扩段各 30s）；关闭浮层丢弃迟到响应；单请求 sidecar 超时只取消当前调用，宽限期内仍无输出才重启 worker |
 
 ### 详情栏
 
@@ -230,8 +238,11 @@ pnpm install      # 只有开发依赖；运行时依赖为 0
 old/new 字符串、快照 diff、模型元数据。
 
 旁路索引：`~/.local/share/opencode-allsearch/index.db`（权限 600，可删可重建）。按消息指纹增量
-同步，不写源库。插件在场时由宿主事件驱动（`session.execution.succeeded` / `session.idle` /
-会话增删，去抖 2s）补增量，搜索时只做源库指纹校验；CLI 无事件源，仍按 10s 间隔在查询前自动补同步。
+同步，不写源库；part 水位变化即使消息行指纹未动也会补抽相关消息。插件在场时由宿主事件驱动
+（`session.execution.succeeded` / `session.idle` / 会话增删，去抖 2s）补增量，搜索时只做源库指纹校验；
+CLI 无事件源，仍按 10s 间隔在查询前自动补同步。每次成功同步/重建递增 `meta.index_revision`，用于
+常驻 worker 元数据缓存与智能搜索结果缓存失效；同步、重建与摘要回填共用跨进程写锁（活 PID 不因超时被抢锁，
+释放核对 owner token），重建前读取旧摘要失败会中止并保留旧索引。
 
 > 更名说明：v1.4.0 将索引目录从 `opencode-oc-search` 迁到 `opencode-allsearch`。旧目录不再使用，
 > 可自行删除；新索引会在首次查询时自动重建。
@@ -253,11 +264,12 @@ sidecar（`plugin/worker.mjs`）执行。GUI 与 TUI 复用同一精确接口；
 
 - 精确 `search`：不变，参数 `query / limit / offset / includeReasoning / includeTools / snippetLimit`。
 - 智能 `smartSearch`：在 `plugin/smart.ts` + `plugin/index.ts` 做最多两次模型调用编排（猜词 + 精筛）；可选输入
-  `model: { providerID, id, variant? }`；输出 `mode / query / terms / rewritten / candidates /
-  modelUsed / degraded / reason / items`（`rewritten` 展示模型关键词改写）；错误类型
+  `model: { providerID, id, variant? }`；输出 `mode / query / terms / rewritten / hitTerms /
+  hitGroups / candidates / modelUsed / degraded / reason / items`（`rewritten` 展示模型关键词改写；
+  `hitTerms` / `hitGroups` 为实际命中的词与分组）；错误类型
   `model_unavailable / llm_failed / not_ready / index_error`。sidecar 方法 `smartCandidates`
-  支持按组校验猜词、加权 RRF 融合与最多 96 条候选召回，`smartExpand` 把入选片段
-  扩展为 ≤24 条 × ≤1200 字精读窗口。
+  支持按组校验猜词、加权 RRF 融合与最多 96 条候选召回并返回实际命中组/词，`smartExpand` 把入选片段
+  扩展为 ≤24 条 × ≤1200 字有界消息邻域窗口。
 
 ---
 
@@ -302,7 +314,7 @@ node plugin/worker.mjs search 连接池 --limit 3
 | `OC_ALLSEARCH_INDEX` | 覆盖索引路径 |
 | `OC_ALLSEARCH_NODE` | 指定 node 绝对路径 |
 | `OC_ALLSEARCH_MEMORY_URL` | opencode-mem 地址（默认 `http://127.0.0.1:4747`） |
-| `OC_ALLSEARCH_VERBOSE=1` | 输出同步进度 |
+| `OC_ALLSEARCH_VERBOSE=1` | 输出同步进度与智能检索分阶段指标 |
 
 ---
 
@@ -311,7 +323,8 @@ node plugin/worker.mjs search 连接池 --limit 3
 ```
 bin/oc-allsearch          CLI 启动器（sh）
 bin/oc-allsearch.mjs      CLI 实现
-lib/                   抽取 / 索引 / 同步 / 检索 / 摘要核心
+lib/                   抽取 / 索引 / 同步 / 跨进程锁 / 检索 / 摘要核心
+lib/lock.mjs           同步/摘要写锁（存活 PID 不误判 stale、owner token 释放校验）
 plugin/index.ts        server 插件：RPC 注册、事件同步、智能搜索模型编排
 plugin/smart.ts        智能模糊检索纯逻辑（本地拆词、猜词/精筛提示词预算、JSON 校验、两次调用编排）
 plugin/gui/            Psychoscript Desktop GUI（plugin.toml + init.ts 控制器 + model.ts 纯逻辑 + types.ts + view-*.ts 渲染）
@@ -330,7 +343,7 @@ docs/                  方案、交接与实现记录
 pnpm lint            # oxlint（0 告警基线）
 pnpm typecheck       # tsc --noEmit（覆盖 plugin 根下的 ts/tsx）
 pnpm typecheck:gui   # Psychoscript GUI 单独类型检查（plugin/gui/tsconfig.json）
-pnpm test            # node --test，176 项
+pnpm test            # node --test，199 项
 npm pack --dry-run   # 检查将发布的 npm 包内容
 ```
 

@@ -57,6 +57,8 @@ export interface GuiState {
   /** 最近一次智能模糊结果的本地检索词、改写与降级信息。 */
   smartTerms: string[];
   smartRewritten: string[];
+  smartHitTerms: string[];
+  smartHitGroups: { name: string; terms: string[] }[];
   smartModelUsed: SmartModelInfo | null;
   smartModelLabel: string;
   smartDegraded: boolean;

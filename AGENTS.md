@@ -83,7 +83,7 @@ tests/                 node --test
 pnpm check                            # lint + typecheck + typecheck:gui + test
 ./bin/oc-allsearch 连接池 --limit 3      # 应命中
 ./bin/oc-allsearch 向量                   # 2 字查询应走短词索引并命中
-./bin/oc-allsearch 不存在的词xyz          # 应输出「没有命中」且退出码 1
+./bin/oc-allsearch "zzq_no_such_$(date +%s%N)"  # 应输出「没有命中」且退出码 1（不要用固定历史词，可能已被会话记录命中）
 ```
 
 GUI 验收：`⌘⇧G` → 输入 → Enter → 会话打开 + 面板高亮命中原文。

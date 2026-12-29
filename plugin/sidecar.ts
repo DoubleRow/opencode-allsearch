@@ -14,17 +14,19 @@ import { fileURLToPath } from "node:url";
 const WORKER_PATH = fileURLToPath(new URL("./worker.mjs", import.meta.url));
 
 /** worker 文件签名：插件热重载后发现 worker 代码变化，就丢弃旧的常驻子进程。 */
-function workerSignature(): string {
+function workerSignature(path = WORKER_PATH): string {
   try {
-    const stat = statSync(WORKER_PATH);
+    const stat = statSync(path);
     return `v2:${Math.trunc(stat.mtimeMs)}:${stat.size}`;
   } catch {
     return "v2:missing";
   }
 }
 
-/** 单次 RPC 上限：sidecar 挂起时不能让调用方无限等待。 */
+/** 单次 RPC 上限：调用超时只取消当前请求，不株连同进程的其他调用。 */
 const CALL_TIMEOUT_MS = 30_000;
+/** 调用超时后仍完全无 stdout 活动，才按进程挂死处理。 */
+const HUNG_WORKER_GRACE_MS = 30_000;
 
 export class SidecarError extends Error {
   readonly code: string;
@@ -80,6 +82,13 @@ type Pending = {
   child: ChildProcessWithoutNullStreams;
 };
 
+export interface SidecarOptions {
+  /** 测试或独立部署可覆盖 worker；共享插件实例仍使用默认 worker。 */
+  workerPath?: string;
+  /** 进程看门狗宽限；测试可注入短时长。 */
+  hungGraceMs?: number;
+}
+
 /** 一个常驻的 worker.mjs 子进程，行式 JSON-RPC。 */
 export class Sidecar {
   #child: ChildProcessWithoutNullStreams | null = null;
@@ -88,6 +97,15 @@ export class Sidecar {
   #stderrTail = "";
   #nextId = 1;
   #workerSignature: string | null = null;
+  #workerPath: string;
+  #hungGraceMs: number;
+  #watchdog?: { child: ChildProcessWithoutNullStreams; timer: ReturnType<typeof setTimeout> };
+
+  constructor(options: SidecarOptions = {}) {
+    this.#workerPath = options.workerPath || WORKER_PATH;
+    const grace = Number(options.hungGraceMs);
+    this.#hungGraceMs = Number.isFinite(grace) && grace > 0 ? grace : HUNG_WORKER_GRACE_MS;
+  }
 
   call<T>(
     method: string,
@@ -148,8 +166,25 @@ export class Sidecar {
         signal?.addEventListener("abort", onAbort, { once: true });
 
         timer = setTimeout(() => {
-          if (!this.#pending.has(id)) return;
-          this.#abortHung(method, timeoutMs);
+          const pending = this.#pending.get(id);
+          if (!pending) return;
+          this.#pending.delete(id);
+          pending.cleanup();
+          try {
+            if (child.exitCode === null && !child.killed) {
+              child.stdin.write(`${JSON.stringify({ cancel: id })}\n`);
+            }
+          } catch {
+            // 子进程可能已退出；当前请求仍按超时结束。
+          }
+          const seconds = Math.max(1, Math.round(timeoutMs / 1000));
+          pending.reject(
+            new SidecarError(
+              `sidecar 超过 ${seconds}s 未响应（${method}），已取消当前请求`,
+              "timeout",
+            ),
+          );
+          this.#armHungWatchdog(child, method);
         }, timeoutMs);
         timer.unref?.();
 
@@ -188,6 +223,7 @@ export class Sidecar {
   }
 
   #retireChild(child: ChildProcessWithoutNullStreams, error: Error): void {
+    this.#clearWatchdog(child);
     if (this.#child === child) this.#child = null;
     this.#workerSignature = null;
     this.#failAll(error, child);
@@ -208,7 +244,7 @@ export class Sidecar {
   }
 
   #ensure(): ChildProcessWithoutNullStreams {
-    const signature = workerSignature();
+    const signature = workerSignature(this.#workerPath);
     if (this.#child && this.#child.exitCode === null && !this.#child.killed) {
       if (this.#workerSignature === signature) return this.#child;
       const stale = this.#child;
@@ -221,7 +257,7 @@ export class Sidecar {
     const node = resolveNode();
     let child: ChildProcessWithoutNullStreams;
     try {
-      child = spawn(node, [WORKER_PATH, "--serve"], {
+      child = spawn(node, [this.#workerPath, "--serve"], {
         stdio: ["pipe", "pipe", "pipe"],
         env: { ...process.env },
         cwd: process.cwd(),
@@ -241,6 +277,8 @@ export class Sidecar {
     child.stdout.on("data", (chunk: string) => {
       // 旧子进程残留 stdout 不能污染新子进程的缓冲区。
       if (this.#child !== child) return;
+      // 任意完整或半行输出都证明事件循环仍在响应；取消挂死看门狗。
+      this.#clearWatchdog(child);
       this.#onData(chunk);
     });
 
@@ -255,6 +293,7 @@ export class Sidecar {
       this.#failAll(new SidecarError(`sidecar 进程错误: ${error.message}`), child);
     });
     child.on("close", (code) => {
+      this.#clearWatchdog(child);
       const detail = this.#stderrTail.trim();
       this.#failAll(
         new SidecarError(
@@ -313,10 +352,30 @@ export class Sidecar {
     if (!source || this.#child === source) this.#child = null;
   }
 
-  /** 超时视为 sidecar 挂起：终止进程并让下一次调用重新拉起，避免后续请求全部堵死。 */
-  #abortHung(method: string, timeoutMs: number) {
-    const seconds = Math.max(1, Math.round(timeoutMs / 1000));
-    const reason = `sidecar 超过 ${seconds}s 未响应（${method}），已终止并将在下次调用时重建`;
+  #clearWatchdog(child?: ChildProcessWithoutNullStreams) {
+    if (!this.#watchdog) return;
+    if (child && this.#watchdog.child !== child) return;
+    clearTimeout(this.#watchdog.timer);
+    this.#watchdog = undefined;
+  }
+
+  #armHungWatchdog(child: ChildProcessWithoutNullStreams, method: string) {
+    if (this.#child !== child || child.exitCode !== null || child.killed) return;
+    if (this.#watchdog?.child === child) return;
+    const timer = setTimeout(() => {
+      this.#watchdog = undefined;
+      if (this.#child !== child || child.exitCode !== null || child.killed) return;
+      this.#abortHung(method);
+    }, this.#hungGraceMs);
+    timer.unref?.();
+    this.#watchdog = { child, timer };
+  }
+
+  /** 只有超时后宽限期内仍无任何 stdout 活动，才认定整个 sidecar 挂死。 */
+  #abortHung(method: string) {
+    const seconds = Math.max(1, Math.round(this.#hungGraceMs / 1000));
+    const reason = `sidecar 在 ${method} 超时后 ${seconds}s 内仍无响应，已终止并将在下次调用时重建`;
+    this.#clearWatchdog();
     const child = this.#child;
     this.#child = null;
     this.#workerSignature = null;
@@ -348,6 +407,7 @@ export class Sidecar {
   }
 
   dispose() {
+    this.#clearWatchdog();
     const child = this.#child;
     this.#child = null;
     this.#workerSignature = null;

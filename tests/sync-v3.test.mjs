@@ -6,7 +6,7 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -129,6 +129,13 @@ function readSegmentIds(env) {
   }
   db.close();
   return map;
+}
+
+function readIndexRevision(env) {
+  const db = new DatabaseSync(env.OC_ALLSEARCH_INDEX, { readOnly: true });
+  const row = db.prepare("SELECT value FROM meta WHERE key = 'index_revision'").get();
+  db.close();
+  return row ? String(row.value) : "";
 }
 
 /** 只比对检索契约字段：重建会重排 segment id，但排序与片段必须一致。 */
@@ -372,6 +379,104 @@ test("重建索引保留已回填的 summary 摘要（并清理已删除会话�
       const gone = check.prepare("SELECT count(*) AS c FROM summary WHERE session_id = ?").get("ses_gone");
       assert.equal(Number(gone.c), 0);
       check.close();
+    },
+    { OC_ALLSEARCH_REBUILD_THRESHOLD: "2" },
+  ));
+
+test("index_revision 随成功增量/重建递增，L0 skip 不递增", () =>
+  withEnv(({ env }) => {
+    seedBasic(env);
+    const first = sync(env);
+    assert.equal(first.mode, "rebuild");
+    assert.equal(readIndexRevision(env), "1");
+    assert.equal(sync(env).skipped, true);
+    assert.equal(readIndexRevision(env), "1", "L0 空转不应改 revision");
+
+    const db = openSource(env);
+    addMessage(db, { id: "msg_4", sessionId: "ses_a", seq: 3, ts: 2000, data: userData("增量消息") });
+    db.close();
+    const second = sync(env);
+    assert.equal(second.mode, "incremental");
+    assert.equal(readIndexRevision(env), "2");
+
+    env.OC_ALLSEARCH_REBUILD_THRESHOLD = "1";
+    const db2 = openSource(env);
+    addMessage(db2, { id: "msg_5", sessionId: "ses_a", seq: 4, ts: 3000, data: userData("触发重建") });
+    db2.close();
+    const third = sync(env);
+    assert.equal(third.mode, "rebuild");
+    assert.equal(readIndexRevision(env), "3");
+  }));
+
+test("重建换代时旧只读连接仍可读旧快照，且不残留退役 WAL 文件", () =>
+  withEnv(
+    ({ dir, env }) => {
+      seedBasic(env);
+      sync(env);
+      const oldReader = new DatabaseSync(env.OC_ALLSEARCH_INDEX, { readOnly: true });
+      assert.equal(Number(oldReader.prepare("SELECT count(*) AS c FROM segment").get()?.c), 3);
+
+      const db = openSource(env);
+      for (let i = 0; i < 3; i += 1) {
+        addMessage(db, {
+          id: `msg_swap_${i}`,
+          sessionId: "ses_a",
+          seq: 10 + i,
+          ts: 5000 + i,
+          data: userData(`换代期间新消息 ${i}`),
+        });
+      }
+      db.close();
+      const result = sync(env);
+      assert.equal(result.mode, "rebuild");
+      const oldCount = Number(oldReader.prepare("SELECT count(*) AS c FROM segment").get()?.c);
+      oldReader.close();
+      assert.equal(oldCount, 3, "旧只读连接应继续看到旧 inode 快照");
+
+      const fresh = new DatabaseSync(env.OC_ALLSEARCH_INDEX, { readOnly: true });
+      const freshCount = Number(fresh.prepare("SELECT count(*) AS c FROM segment").get()?.c);
+      fresh.close();
+      assert.equal(freshCount, 6);
+      const leftovers = readdirSync(dir).filter((name) => name.includes(".retired-"));
+      assert.deepEqual(leftovers, [], "退役 WAL/SHM 应清理干净");
+    },
+    { OC_ALLSEARCH_REBUILD_THRESHOLD: "2" },
+  ));
+
+test("重建读取旧摘要失败时中止并保留旧索引", () =>
+  withEnv(
+    ({ env }) => {
+      seedBasic(env);
+      sync(env);
+      const broken = new DatabaseSync(env.OC_ALLSEARCH_INDEX);
+      broken.exec("DROP TABLE summary; CREATE TABLE summary(bad TEXT);");
+      broken.close();
+
+      const db = openSource(env);
+      for (let i = 0; i < 3; i += 1) {
+        addMessage(db, {
+          id: `msg_force_${i}`,
+          sessionId: "ses_b",
+          seq: 10 + i,
+          ts: 5000 + i,
+          data: userData(`触发失败重建 ${i}`),
+        });
+      }
+      db.close();
+
+      const res = run(env, ["sync", "--json"]);
+      assert.notEqual(res.status, 0, "旧摘要读取失败必须让重建失败");
+      assert.match(`${res.stdout}\n${res.stderr}`, /索引重建失败|旧索引保留/);
+      const check = new DatabaseSync(env.OC_ALLSEARCH_INDEX, { readOnly: true });
+      const count = Number(check.prepare("SELECT count(*) AS c FROM segment").get()?.c);
+      const text = check
+        .prepare("SELECT text FROM segment")
+        .all()
+        .map((row) => String(row.text))
+        .join("\n");
+      check.close();
+      assert.equal(count, 3, "失败重建必须保留旧索引片段");
+      assert.match(text, /连接池/);
     },
     { OC_ALLSEARCH_REBUILD_THRESHOLD: "2" },
   ));

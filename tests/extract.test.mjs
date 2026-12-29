@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { extractSegments, fingerprintOf, isDataUri, scrubDataUris } from "../lib/extract.mjs";
+import { extractSegments, extractSegmentsDual, fingerprintOf, isDataUri, scrubDataUris } from "../lib/extract.mjs";
 
 const DATA_URI = `data:image/png;base64,${"A".repeat(200)}`;
 
@@ -88,6 +88,59 @@ test("write.content、edit.oldString/newString、snapshot 不入库", () => {
   assert.doesNotMatch(all, /WRITE_BODY_SECRET/);
   assert.doesNotMatch(all, /EDIT_OLD_SECRET|EDIT_NEW_SECRET|EDIT_PATCH_SECRET/);
   assert.doesNotMatch(all, /SNAPSHOT_SECRET/);
+});
+
+test("工具 state.output 入库，且非 write 工具的 input.content 不再被全局排除", () => {
+  const segments = extractSegments(
+    assistantMessage([
+      {
+        type: "tool",
+        name: "shell",
+        state: {
+          status: "completed",
+          input: { command: "echo check" },
+          output: "UNIQUE_TOOL_OUTPUT",
+        },
+      },
+      {
+        type: "tool",
+        name: "search_tool",
+        state: {
+          status: "completed",
+          input: { content: "非 write 工具的 content 参数" },
+          output: [{ type: "text", text: "output 数组文本" }],
+        },
+      },
+    ]),
+  );
+  const all = segments.map((segment) => segment.text).join("\n");
+  assert.match(all, /UNIQUE_TOOL_OUTPUT/);
+  assert.match(all, /非 write 工具的 content 参数/);
+  assert.match(all, /output 数组文本/);
+});
+
+test("part 行存在但无正文时回退 inline；part 有正文时保持 part 优先", () => {
+  const inlineRow = {
+    id: "msg_user_mix",
+    sessionId: "ses_a",
+    type: "user",
+    timeCreated: 1000,
+    data: JSON.stringify({ text: "INLINE_USER_TEXT" }),
+  };
+  const fallback = extractSegmentsDual({
+    messageRow: inlineRow,
+    partRows: [{ type: "file", data: { path: "/tmp/a.png" } }],
+  });
+  assert.equal(fallback.path, "inline");
+  assert.equal(fallback.gap, false);
+  assert.deepEqual(fallback.segments, [{ kind: "user", text: "INLINE_USER_TEXT" }]);
+
+  const preferred = extractSegmentsDual({
+    messageRow: inlineRow,
+    partRows: [{ type: "text", data: { type: "text", text: "PART_PREFERRED" } }],
+  });
+  assert.equal(preferred.path, "part");
+  assert.deepEqual(preferred.segments, [{ kind: "user", text: "PART_PREFERRED" }]);
 });
 
 test("data URI 不进索引，同段文本保留", () => {

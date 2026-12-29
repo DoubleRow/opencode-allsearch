@@ -85,7 +85,12 @@ async function setupPlugin({
   const state = globalThis.__smartSidecarState;
   state.calls = [];
   state.handlers = new Map();
-  state.handlers.set("smartCandidates", async () => ({ matched, candidates }));
+  state.handlers.set("smartCandidates", async () => ({
+    matched,
+    candidates,
+    hitTerms: ["索引"],
+    hitGroups: [{ name: "base", terms: ["索引"] }],
+  }));
   const generateCalls = [];
   const modelDefaultCalls = [];
   let registered = null;
@@ -162,6 +167,8 @@ test("server 插件 smartSearch：默认模型回退、两调用编排、猜词�
     assert.ok(output.terms.includes("索引"));
     assert.ok(output.terms.includes("重建"));
     assert.deepEqual(output.rewritten, ["索引重建 并发"]);
+    assert.deepEqual(output.hitTerms, ["索引"]);
+    assert.deepEqual(output.hitGroups, [{ name: "base", terms: ["索引"] }]);
     assert.equal(output.candidates, 2);
     assert.deepEqual(output.modelUsed, {
       providerID: "opencode-go",
@@ -194,7 +201,7 @@ test("server 插件 smartSearch：默认模型回退、两调用编排、猜词�
     assert.equal(sidecarCall.params.maxChars, 200);
     assert.equal(sidecarCall.params.includeReasoning, true);
     assert.equal(sidecarCall.params.includeTools, true);
-    assert.equal(sidecarCall.options.timeoutMs, 10_000);
+    assert.equal(sidecarCall.options.timeoutMs, 30_000);
     const groups = sidecarCall.params.groups;
     assert.ok(Array.isArray(groups));
     assert.equal(groups[0].name, "base");
@@ -221,8 +228,11 @@ test("server 插件 smartSearch：默认模型回退、两调用编排、猜词�
     assert.deepEqual(expandCall.params.items, [{ segmentId: 1 }, { segmentId: 2 }]);
     assert.ok(expandCall.params.terms.includes("索引"));
     assert.ok(expandCall.params.terms.includes("索引重建"));
+    assert.equal(expandCall.params.terms[0], "索引");
     assert.equal(expandCall.params.maxChars, 1200);
-    assert.equal(expandCall.options.timeoutMs, 10_000);
+    assert.equal(expandCall.params.includeReasoning, true);
+    assert.equal(expandCall.params.includeTools, true);
+    assert.equal(expandCall.options.timeoutMs, 30_000);
 
     // 第二次同查询命中结果缓存：不再调用模型与 sidecar。
     const cached = await env.call({ query: "上次索引重建很慢怎么解决", limit: 10, includeReasoning: true });
@@ -325,6 +335,44 @@ test("server 插件 smartSearch：无默认模型/未就绪/精筛失败降级�
     assert.equal(degraded.degraded, true);
     assert.match(degraded.reason, /^AI 精筛失败，以下为本地候选：/);
     assert.equal(degraded.items[0].segmentId, 7);
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test("server 插件 smartSearch：索引 revision 变化使结果缓存失效", async () => {
+  let revision = "r1";
+  const env = await setupPlugin({
+    generate(input) {
+      return input.prompt.includes("查询猜词助手")
+        ? JSON.stringify({ intent: "缓存测试", must_guess: ["连接池"] })
+        : '{"results":[{"id":1,"reason":"命中"}]}';
+    },
+  });
+  env.state.handlers.set("revision", async () => ({ revision }));
+  try {
+    const input = { query: "索引缓存 revision 测试", limit: 10 };
+    const first = await env.call(input);
+    assert.equal(first.degraded, false);
+    assert.equal(env.generateCalls.length, 2);
+    assert.equal(
+      env.state.calls.filter((call) => call.method === "revision").length,
+      2,
+      "首次查询开始与结束各读一次 revision",
+    );
+
+    const cached = await env.call(input);
+    assert.deepEqual(cached, first);
+    assert.equal(env.generateCalls.length, 2, "同 revision 命中结果缓存");
+    assert.equal(
+      env.state.calls.filter((call) => call.method === "revision").length,
+      3,
+    );
+
+    revision = "r2";
+    const fresh = await env.call(input);
+    assert.equal(fresh.degraded, false);
+    assert.equal(env.generateCalls.length, 4, "revision 变化后必须重新查询");
   } finally {
     await env.cleanup();
   }

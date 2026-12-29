@@ -110,6 +110,8 @@ export default plugin.defineWindow((ctx) => {
     itemsRev: 0,
     smartTerms: [],
     smartRewritten: [],
+    smartHitTerms: [],
+    smartHitGroups: [],
     smartModelUsed: null,
     smartModelLabel: "",
     smartDegraded: false,
@@ -224,6 +226,8 @@ export default plugin.defineWindow((ctx) => {
   function clearSmartMeta() {
     state.smartTerms = [];
     state.smartRewritten = [];
+    state.smartHitTerms = [];
+    state.smartHitGroups = [];
     state.smartModelUsed = null;
     state.smartModelLabel = "";
     state.smartDegraded = false;
@@ -703,6 +707,29 @@ export default plugin.defineWindow((ctx) => {
             (term): term is string => typeof term === "string" && Boolean(term),
           )
         : [];
+      state.smartHitTerms = Array.isArray(result.hitTerms)
+        ? result.hitTerms.filter(
+            (term): term is string => typeof term === "string" && Boolean(term),
+          )
+        : [];
+      state.smartHitGroups = Array.isArray(result.hitGroups)
+        ? result.hitGroups
+            .filter(
+              (group): group is { name: string; terms: string[] } =>
+                Boolean(group) &&
+                typeof group === "object" &&
+                typeof (group as { name?: unknown }).name === "string" &&
+                Boolean((group as { name?: string }).name) &&
+                Array.isArray((group as { terms?: unknown }).terms),
+            )
+            .map((group) => ({
+              name: group.name,
+              terms: group.terms.filter(
+                (term): term is string => typeof term === "string" && Boolean(term),
+              ),
+            }))
+            .filter((group) => group.terms.length > 0)
+        : [];
       const rawModel = result.modelUsed as unknown;
       let modelUsed: SmartModelInfo | null = null;
       if (rawModel && typeof rawModel === "object") {
@@ -814,7 +841,12 @@ export default plugin.defineWindow((ctx) => {
     const query = state.query.trim();
     const filter = state.filter;
     const mode = state.searchMode;
-    const terms = effectiveSearchTerms(state.searchMode, state.smartTerms, state.query);
+    const terms = effectiveSearchTerms(
+      state.searchMode,
+      state.smartTerms,
+      state.query,
+      state.smartHitTerms,
+    );
     const segmentId = item.segmentId;
     selectTimer = later(() => {
       selectTimer = null;
@@ -1372,7 +1404,12 @@ export default plugin.defineWindow((ctx) => {
       query,
       hits,
       hostId,
-      effectiveSearchTerms(state.searchMode, state.smartTerms, state.query),
+      effectiveSearchTerms(
+        state.searchMode,
+        state.smartTerms,
+        state.query,
+        state.smartHitTerms,
+      ),
     );
     startStream(item.sessionId, item.segmentId, key);
     if (state.open) requestEditorFocus(false);
@@ -1499,6 +1536,8 @@ export default plugin.defineWindow((ctx) => {
         state.searchState === "ready" &&
         (state.smartTerms.length > 0 ||
           state.smartRewritten.length > 0 ||
+          state.smartHitTerms.length > 0 ||
+          state.smartHitGroups.length > 0 ||
           state.smartReason.length > 0 ||
           state.smartModelLabel.length > 0);
       const geometry = overlayLayout({
@@ -1521,6 +1560,10 @@ export default plugin.defineWindow((ctx) => {
         state.itemsRev,
         state.smartTerms.join("\u0001"),
         state.smartRewritten.join("\u0001"),
+        state.smartHitTerms.join("\u0001"),
+        state.smartHitGroups
+          .map((group) => `${group.name}:${group.terms.join(",")}`)
+          .join("\u0002"),
         state.smartModelLabel,
         state.smartDegraded ? 1 : 0,
         state.smartReason,
