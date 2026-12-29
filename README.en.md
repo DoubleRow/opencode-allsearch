@@ -3,7 +3,7 @@
 [English](./README.en.md) | [简体中文](./README.md)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](#changelog--license)
-![Version](https://img.shields.io/badge/version-1.5.0-blue)
+![Version](https://img.shields.io/badge/version-1.6.0-blue)
 ![OpenCode](https://img.shields.io/badge/OpenCode-2.6.7-2f6fed)
 ![Tests](https://img.shields.io/badge/tests-199%20passing-brightgreen)
 ![Runtime deps](https://img.shields.io/badge/runtime%20deps-0-lightgrey)
@@ -130,12 +130,12 @@ Requirements: Node ≥ 22.5 (built-in `node:sqlite`), pnpm (development), OpenCo
 
 ### npm package (not yet published)
 
-`opencode-allsearch@1.5.0` is **not published to the npm registry yet** (currently HTTP 404).
+`opencode-allsearch@1.6.0` is **not published to the npm registry yet** (currently HTTP 404).
 The package configuration is ready and zero-runtime-dependency, but until it is published please
 use the local checkout below. After publication, the intended usage is:
 
 ```bash
-opencode plugin add opencode-allsearch@1.5.0
+opencode plugin add opencode-allsearch@1.6.0
 ```
 
 Or add the package name to your OpenCode config:

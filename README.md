@@ -3,7 +3,7 @@
 [English](./README.en.md) | 简体中文
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](#变更记录与许可)
-![Version](https://img.shields.io/badge/version-1.5.0-blue)
+![Version](https://img.shields.io/badge/version-1.6.0-blue)
 ![OpenCode](https://img.shields.io/badge/OpenCode-2.6.7-2f6fed)
 ![Tests](https://img.shields.io/badge/tests-199%20passing-brightgreen)
 ![Runtime deps](https://img.shields.io/badge/runtime%20deps-0-lightgrey)
@@ -106,11 +106,11 @@ AllSearch 的设计核心是**让人保持在自己的操作流里**，而不是
 
 ### npm 包（尚未发布）
 
-`opencode-allsearch@1.5.0` 目前**尚未发布到 npm registry**（查询返回 HTTP 404）。包配置已就绪、
+`opencode-allsearch@1.6.0` 目前**尚未发布到 npm registry**（查询返回 HTTP 404）。包配置已就绪、
 运行时零依赖，但发布前请直接使用下方「本地检出」；发布后的目标用法为：
 
 ```bash
-opencode plugin add opencode-allsearch@1.5.0
+opencode plugin add opencode-allsearch@1.6.0
 ```
 
 发布后也可在 OpenCode 配置中写入包名：
