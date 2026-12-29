@@ -133,6 +133,15 @@ test("实际使用模型标签与高亮词：智能模式用本地检索词", ()
     "慢",
   ]);
   assert.deepEqual(effectiveSearchTerms("smart", [], "连接池 向量"), ["连接池", "向量"]);
+  // 实际命中词（含派生词）也参与高亮，且按大小写去重保持先本地后命中。
+  assert.deepEqual(
+    effectiveSearchTerms("smart", ["索引重建"], "上次那个问题", [
+      "撤销",
+      "索引重建",
+      "后台任务",
+    ]),
+    ["索引重建", "撤销", "后台任务"],
+  );
 
   const item = {
     segmentId: 1,

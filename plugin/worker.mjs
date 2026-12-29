@@ -1288,7 +1288,9 @@ async function doSmartCandidates(params = {}) {
         .filter(Boolean)
     : [];
   const lanes = normalizeLanes(params.lanes);
-  if (!terms.length && !lanes.length) return { terms: [], matched: 0, candidates: [] };
+  if (!terms.length && !lanes.length) {
+    return { terms: [], matched: 0, hitTerms: [], hitGroups: [], candidates: [] };
+  }
   const options = {
     lanes,
     limit: Number(params.limit) || undefined,
@@ -1329,7 +1331,12 @@ async function doSmartExpand(params = {}) {
     : [];
   const maxChars = Math.max(120, Math.min(Number(params.maxChars) || 900, 1200));
   const stats = {};
-  const result = expandSmartCandidates(db, items, terms, { maxChars, stats });
+  const result = expandSmartCandidates(db, items, terms, {
+    maxChars,
+    includeReasoning: params.includeReasoning === true,
+    includeTools: params.includeTools !== false,
+    stats,
+  });
   return { ...result, stats };
 }
 

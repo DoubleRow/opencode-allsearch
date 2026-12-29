@@ -85,7 +85,12 @@ async function setupPlugin({
   const state = globalThis.__smartSidecarState;
   state.calls = [];
   state.handlers = new Map();
-  state.handlers.set("smartCandidates", async () => ({ matched, candidates }));
+  state.handlers.set("smartCandidates", async () => ({
+    matched,
+    candidates,
+    hitTerms: ["索引"],
+    hitGroups: [{ name: "base", terms: ["索引"] }],
+  }));
   const generateCalls = [];
   const modelDefaultCalls = [];
   let registered = null;
@@ -162,6 +167,8 @@ test("server 插件 smartSearch：默认模型回退、两调用编排、猜词�
     assert.ok(output.terms.includes("索引"));
     assert.ok(output.terms.includes("重建"));
     assert.deepEqual(output.rewritten, ["索引重建 并发"]);
+    assert.deepEqual(output.hitTerms, ["索引"]);
+    assert.deepEqual(output.hitGroups, [{ name: "base", terms: ["索引"] }]);
     assert.equal(output.candidates, 2);
     assert.deepEqual(output.modelUsed, {
       providerID: "opencode-go",
@@ -221,7 +228,10 @@ test("server 插件 smartSearch：默认模型回退、两调用编排、猜词�
     assert.deepEqual(expandCall.params.items, [{ segmentId: 1 }, { segmentId: 2 }]);
     assert.ok(expandCall.params.terms.includes("索引"));
     assert.ok(expandCall.params.terms.includes("索引重建"));
+    assert.equal(expandCall.params.terms[0], "索引");
     assert.equal(expandCall.params.maxChars, 1200);
+    assert.equal(expandCall.params.includeReasoning, true);
+    assert.equal(expandCall.params.includeTools, true);
     assert.equal(expandCall.options.timeoutMs, 30_000);
 
     // 第二次同查询命中结果缓存：不再调用模型与 sidecar。

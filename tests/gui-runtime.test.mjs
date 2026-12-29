@@ -1644,6 +1644,11 @@ test("GUI：智能模糊开关、模型跟随/固定/默认回退、AI 关键词
         query: input.query,
         terms: ["索引重建", "后台同步"],
         rewritten: ["索引重建很慢 解决"],
+        hitTerms: ["索引重建", "后台任务"],
+        hitGroups: [
+          { name: "base", terms: ["索引重建"] },
+          { name: "must_guess", terms: ["后台任务"] },
+        ],
         candidates: 4,
         modelUsed: { ...model, name: `${model.providerID}/${model.id}` },
         degraded: false,
@@ -1744,6 +1749,7 @@ test("GUI：智能模糊开关、模型跟随/固定/默认回退、AI 关键词
   const metaText = collectText(overlay);
   assert.match(metaText, /检索词：索引重建 · 后台同步/);
   assert.match(metaText, /模型：DeepSeek V4\.1 Flash · OpenCode Go/);
+  assert.match(metaText, /实际命中：分组：base\(索引重建\) \/ must_guess\(后台任务\)  词：索引重建 · 后台任务/);
   assert.match(metaText, /改写：索引重建很慢 解决/);
   const modelSelect = findOne(
     overlay,
@@ -1767,6 +1773,7 @@ test("GUI：智能模糊开关、模型跟随/固定/默认回退、AI 关键词
   assert.match(detailText, /后台同步超时已修复/);
   assert.match(detailText, /AI 理由直接解释了解决过程/);
   let accentedSmartTerm = false;
+  let accentedHitTerm = false;
   walk(detail, (node) => {
     if (node.type !== "rich") return;
     for (const item of node.items ?? []) {
@@ -1778,9 +1785,18 @@ test("GUI：智能模糊开关、模型跟随/固定/默认回退、AI 关键词
       ) {
         accentedSmartTerm = true;
       }
+      if (
+        item &&
+        typeof item === "object" &&
+        item.color === "accent" &&
+        item.text === "后台任务"
+      ) {
+        accentedHitTerm = true;
+      }
     }
   });
   assert.equal(accentedSmartTerm, true);
+  assert.equal(accentedHitTerm, true);
 
   // 浮层快捷切换模型：写入 smart-model Store 并自动重跑当前查询。
   const beforeSwitch = env.rpcCalls.filter((call) => call.method === "smartSearch").length;

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import test from "node:test";
 
 import {
@@ -6,6 +7,7 @@ import {
   SMART_CANDIDATE_LIMIT,
   SMART_DETAIL_CANDIDATE_CHARS,
   SMART_DETAIL_CANDIDATE_LIMIT,
+  SMART_DETAIL_SESSION_CAP,
   SMART_FINE_PROMPT_BUDGET,
   SMART_FINE_TIMEOUT_MS,
   SMART_GROUP_CANDIDATE_CAP,
@@ -24,10 +26,14 @@ import {
   buildRerankPrompt,
   executeSmartSearch,
   extractLocalQueryTerms,
+  localDateString,
+  normalizeHitGroups,
+  normalizeHitTerms,
   normalizeSmartSearchInput,
   parsePlannerResponse,
   parseRerankResponse,
   sanitizeTerms,
+  selectSmartFinalists,
 } from "../plugin/smart.ts";
 import { SearchRpc } from "../plugin/rpc.ts";
 
@@ -82,12 +88,16 @@ test("smartSearch RPC 契约：独立方法、严格 schema、模型字段限制
     "query",
     "terms",
     "rewritten",
+    "hitTerms",
+    "hitGroups",
     "candidates",
     "modelUsed",
     "degraded",
     "reason",
     "items",
   ]);
+  assert.equal(smart.output.properties.hitGroups.items.additionalProperties, false);
+  assert.deepEqual(smart.output.properties.hitGroups.items.required, ["name", "terms"]);
   assert.ok(smart.errors.model_unavailable);
   assert.ok(smart.errors.llm_failed);
   assert.ok(smart.errors.not_ready);
@@ -259,6 +269,11 @@ test("精筛 JSON 解析：序号校验、去重、空结果与非法结果", ()
     () => parseRerankResponse('{"results":[{"id":99}]}', 3, 20),
     /没有有效候选编号/,
   );
+  // segmentId 不是 1-based 候选序号别名。
+  assert.throws(
+    () => parseRerankResponse('{"results":[{"segmentId":1,"reason":"x"}]}', 3, 20),
+    /没有有效候选编号/,
+  );
   assert.throws(() => parseRerankResponse('{"foo":1}', 3, 20), /缺少 results/);
   assert.throws(() => parseRerankResponse("oops", 3, 20), /不是合法 JSON/);
   const capped = parseRerankResponse(
@@ -322,6 +337,7 @@ test("两次模型调用编排：猜词 + 分组召回 + 扩段 24 条 + 精筛�
   const calls = [];
   const fetchCalls = [];
   const expandCalls = [];
+  const stages = [];
   const broad = Array.from({ length: 30 }, (_, index) =>
     candidate(index + 1, {
       snippet: `宽召回短片段 ${index + 1}：${"连接池与索引重建".repeat(80)}`,
@@ -363,6 +379,9 @@ test("两次模型调用编排：猜词 + 分组召回 + 扩段 24 条 + 精筛�
       };
     },
     resultCache,
+    onStage(stage) {
+      stages.push(stage);
+    },
   };
   const controller = new AbortController();
   const params = normalizeSmartSearchInput({
@@ -380,6 +399,15 @@ test("两次模型调用编排：猜词 + 分组召回 + 扩段 24 条 + 精筛�
   assert.match(calls[1].prompt, /精筛器/);
   assert.equal(calls[1].timeoutMs, SMART_FINE_TIMEOUT_MS);
   assert.match(calls[1].prompt, /检索意图：查找索引重建慢的解决方式/);
+  assert.equal(stages.length, 1);
+  assert.equal(stages[0].broad, 30);
+  assert.equal(stages[0].finalists, 24);
+  assert.equal(stages[0].expanded, 24);
+  assert.ok(stages[0].included > 0 && stages[0].included <= 24);
+  assert.equal(stages[0].picks, 2);
+  assert.ok(stages[0].plannerPromptChars <= SMART_PLANNER_PROMPT_BUDGET);
+  assert.ok(stages[0].finePromptChars <= SMART_FINE_PROMPT_BUDGET);
+  assert.equal(stages[0].degraded, false);
   assert.deepEqual(fetchCalls[0].plan.terms, expectedTerms);
   assert.equal(fetchCalls[0].plan.groups[0].name, "base");
   assert.equal(fetchCalls[0].plan.groups[0].weight, 2);
@@ -584,7 +612,7 @@ test("精筛失败显式降级为本地候选；猜词+精筛都失败时合并�
   assert.match(emptyPick.reason, /AI 判断候选片段均不相关/);
 });
 
-test("扩段失败显式降级；本地候选为空不再调用精筛", async () => {
+test("扩段失败保留降级原因并用短候选继续精筛；本地候选为空不再调用精筛", async () => {
   const prompts = [];
   const baseDeps = {
     async resolveModel() {
@@ -609,11 +637,46 @@ test("扩段失败显式降级；本地候选为空不再调用精筛", async ()
       },
     },
   );
-  assert.equal(prompts.length, 1);
+  assert.equal(prompts.length, 2);
+  assert.match(prompts[1], /候选片段 1/);
+  assert.match(prompts[1], /候选片段 2/);
   assert.equal(expandFail.degraded, true);
-  assert.match(expandFail.reason, /^AI 精读扩段失败，以下为本地候选：/);
+  assert.match(
+    expandFail.reason,
+    /^AI 精读扩段失败，已用短候选继续精筛：sidecar 扩段失败/,
+  );
   assert.deepEqual(
     expandFail.items.map((item) => item.segmentId),
+    [1],
+  );
+
+  const bothPrompts = [];
+  const bothFail = await executeSmartSearch(
+    normalizeSmartSearchInput({ query: "索引重建扩段和精筛都失败" }),
+    {
+      async resolveModel() {
+        return { providerID: "p", id: "m", name: "M" };
+      },
+      async generateText(_model, prompt) {
+        bothPrompts.push(prompt);
+        if (prompt.includes("查询猜词助手")) return PLANNER_JSON;
+        throw new Error("精筛超时");
+      },
+      async fetchCandidates() {
+        return { matched: 2, candidates: [candidate(1), candidate(2)] };
+      },
+      async expandCandidates() {
+        throw new Error("扩段超时");
+      },
+      resultCache: cache(),
+    },
+  );
+  assert.equal(bothPrompts.length, 2);
+  assert.equal(bothFail.degraded, true);
+  assert.match(bothFail.reason, /AI 精读扩段失败，已用短候选继续精筛：扩段超时/);
+  assert.match(bothFail.reason, /AI 精筛失败，以下为本地候选：精筛超时/);
+  assert.deepEqual(
+    bothFail.items.map((item) => item.segmentId),
     [1, 2],
   );
 
@@ -638,6 +701,168 @@ test("扩段失败显式降级；本地候选为空不再调用精筛", async ()
   assert.equal(empty.degraded, false);
   assert.equal(empty.items.length, 0);
   assert.match(empty.reason, /本地索引没有命中/);
+});
+
+test("精读名额按会话置信度分层，会话内按时间/角色排序", () => {
+  const broad = [];
+  let id = 1;
+  for (let session = 0; session < 16; session += 1) {
+    for (let offset = 0; offset < 4; offset += 1) {
+      broad.push(
+        candidate(id, {
+          sessionId: `ses_${session}`,
+          ts: 10_000 - offset * 100,
+          kind: offset === 0 ? "assistant" : offset === 1 ? "user" : "tool",
+        }),
+      );
+      id += 1;
+    }
+  }
+  const finalists = selectSmartFinalists(broad, SMART_DETAIL_CANDIDATE_LIMIT);
+  assert.equal(finalists.length, SMART_DETAIL_CANDIDATE_LIMIT);
+  const counts = new Map();
+  for (const item of finalists) {
+    counts.set(item.sessionId, (counts.get(item.sessionId) ?? 0) + 1);
+  }
+  // 前 2 个会话各 4 条、随后 4 个会话各 2 条、余下按 1 条补满 24。
+  assert.equal(counts.get("ses_0"), SMART_DETAIL_SESSION_CAP);
+  assert.equal(counts.get("ses_1"), SMART_DETAIL_SESSION_CAP);
+  for (let session = 2; session < 6; session += 1) {
+    assert.equal(counts.get(`ses_${session}`), 2);
+  }
+  for (let session = 6; session < 14; session += 1) {
+    assert.equal(counts.get(`ses_${session}`), 1);
+  }
+  assert.equal(counts.has("ses_14"), false);
+  // 会话顺序按首次出现（置信度），会话内按时间升序、同时间按角色。
+  const sessionOrder = [];
+  for (const item of finalists) {
+    if (sessionOrder[sessionOrder.length - 1] !== item.sessionId) {
+      sessionOrder.push(item.sessionId);
+    }
+  }
+  assert.deepEqual(
+    sessionOrder,
+    Array.from({ length: 14 }, (_, index) => `ses_${index}`),
+  );
+  const firstSession = finalists.filter((item) => item.sessionId === "ses_0");
+  assert.deepEqual(
+    firstSession.map((item) => item.ts),
+    [9700, 9800, 9900, 10000],
+  );
+  assert.deepEqual(
+    firstSession.map((item) => item.kind),
+    ["tool", "tool", "user", "assistant"],
+  );
+  // 同一时间戳时 user 排在 assistant 前。
+  const sameTime = selectSmartFinalists([
+    candidate(1, { sessionId: "s", ts: 100, kind: "assistant" }),
+    candidate(2, { sessionId: "s", ts: 100, kind: "user" }),
+  ]);
+  assert.deepEqual(
+    sameTime.map((item) => item.kind),
+    ["user", "assistant"],
+  );
+});
+
+test("实际命中组/词归一化、传给扩段并输出；非法字段被过滤", async () => {
+  const expandTerms = [];
+  const calls = [];
+  const output = await executeSmartSearch(
+    normalizeSmartSearchInput({ query: "索引重建怎么解决", limit: 5 }),
+    {
+      async resolveModel() {
+        return { providerID: "p", id: "m", name: "M" };
+      },
+      async generateText(_model, prompt) {
+        calls.push(prompt);
+        if (prompt.includes("查询猜词助手")) {
+          return JSON.stringify({ intent: "索引重建", must_guess: ["索引重建"] });
+        }
+        return '{"results":[{"id":1,"reason":"命中"}]}';
+      },
+      async fetchCandidates() {
+        return {
+          matched: 1,
+          candidates: [candidate(1)],
+          hitTerms: ["索引重建", "量子锚点", "索引重建", "", null, "撤销"],
+          hitGroups: [
+            { name: "base", terms: ["索引重建", "索引重建"] },
+            { name: "must_guess", terms: ["量子锚点"] },
+            { name: "must_guess", terms: ["重复组"] },
+            { name: "empty", terms: [] },
+            { name: "", terms: ["坏组"] },
+            "bad",
+          ],
+        };
+      },
+      async expandCandidates(finalists, _plan, _params, _signal, hitTerms) {
+        expandTerms.push(hitTerms);
+        return { candidates: finalists };
+      },
+      resultCache: cache(),
+    },
+  );
+  assert.deepEqual(output.hitTerms, ["索引重建", "量子锚点", "撤销"]);
+  assert.deepEqual(output.hitGroups, [
+    { name: "base", terms: ["索引重建"] },
+    { name: "must_guess", terms: ["量子锚点"] },
+  ]);
+  assert.deepEqual(expandTerms[0], ["索引重建", "量子锚点", "撤销"]);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(normalizeHitTerms(["a", "A", " b ", 3], 8), ["a", "b", "3"]);
+  assert.deepEqual(normalizeHitGroups([{ name: "g", terms: ["x"] }]), [
+    { name: "g", terms: ["x"] },
+  ]);
+  assert.deepEqual(normalizeHitGroups("bad"), []);
+});
+
+test("请求级本地日期：猜词与精筛共用同一日期，跨 UTC 日界线按本地日期", async () => {
+  const prompts = [];
+  const fastForward = new Date(2026, 0, 2, 23, 30);
+  const output = await executeSmartSearch(
+    normalizeSmartSearchInput({ query: "索引重建日期一致性" }),
+    {
+      now: () => {
+        const value = new Date(fastForward.getTime());
+        fastForward.setDate(fastForward.getDate() + 1);
+        return value;
+      },
+      async resolveModel() {
+        return { providerID: "p", id: "m", name: "M" };
+      },
+      async generateText(_model, prompt) {
+        prompts.push(prompt);
+        if (prompt.includes("查询猜词助手")) {
+          return JSON.stringify({ intent: "日期", must_guess: ["索引重建"] });
+        }
+        return '{"results":[{"id":1,"reason":"命中"}]}';
+      },
+      async fetchCandidates() {
+        return { matched: 1, candidates: [candidate(1)] };
+      },
+      resultCache: cache(),
+    },
+  );
+  assert.equal(output.degraded, false);
+  assert.equal(prompts.length, 2);
+  assert.match(prompts[0], /当前日期：2026-01-02/);
+  assert.match(prompts[1], /当前日期：2026-01-02/);
+  assert.equal(localDateString(new Date(2026, 11, 31, 23, 59)), "2026-12-31");
+
+  const moduleUrl = new URL("../plugin/smart.ts", import.meta.url).href;
+  const res = spawnSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `const { localDateString } = await import(${JSON.stringify(moduleUrl)}); console.log(localDateString(new Date("2026-12-31T20:00:00Z")));`,
+    ],
+    { encoding: "utf8", env: { ...process.env, TZ: "Asia/Shanghai" } },
+  );
+  assert.equal(res.status, 0, res.stderr);
+  // UTC 仍是 12-31，但上海本地时间已到 2027-01-01。
+  assert.equal(res.stdout.trim(), "2027-01-01");
 });
 
 test("失败路径：模型缺失/索引错误/取消显式报错；offset 越界不调用模型", async () => {

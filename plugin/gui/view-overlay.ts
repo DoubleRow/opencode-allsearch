@@ -49,7 +49,12 @@ export function renderOverlay(
   const smart = state.searchMode === "smart";
   const list = filterItems(state.items, state.filter);
   const active = clampIndex(state.active, list.length);
-  const terms = effectiveSearchTerms(state.searchMode, state.smartTerms, state.query);
+  const terms = effectiveSearchTerms(
+    state.searchMode,
+    state.smartTerms,
+    state.query,
+    state.smartHitTerms,
+  );
   const trimmed = state.query.trim();
   const total = state.items.length;
   const chrome: SmartModelChrome = modelChrome ?? {
@@ -70,15 +75,29 @@ export function renderOverlay(
     state.searchState === "ready" &&
     (state.smartTerms.length > 0 ||
       state.smartRewritten.length > 0 ||
+      state.smartHitTerms.length > 0 ||
+      state.smartHitGroups.length > 0 ||
       state.smartReason.length > 0 ||
       state.smartModelLabel.length > 0);
 
   const body: UiNode[] = [];
   if (hasSmartMeta) {
     const metaParts: string[] = [];
-    if (terms.length) metaParts.push(`检索词：${terms.join(" · ")}`);
+    const localTerms = state.smartTerms.length ? state.smartTerms : terms;
+    if (localTerms.length) metaParts.push(`检索词：${localTerms.join(" · ")}`);
     const usedModel = state.smartModelLabel || chrome.effectiveLabel;
     if (usedModel) metaParts.push(`模型：${usedModel}`);
+    const hitTextParts: string[] = [];
+    if (state.smartHitGroups.length) {
+      hitTextParts.push(
+        `分组：${state.smartHitGroups
+          .map((group) => `${group.name}(${group.terms.join("、")})`)
+          .join(" / ")}`,
+      );
+    }
+    if (state.smartHitTerms.length) {
+      hitTextParts.push(`词：${state.smartHitTerms.join(" · ")}`);
+    }
     body.push(
       ui.col(
         { key: "smart-meta", w: "full", px: 12, py: 4, gap: 2 },
@@ -89,6 +108,16 @@ export function renderOverlay(
                 size: 11,
                 color: "text-weak",
                 wrap: true,
+              })
+            : null,
+          hitTextParts.length
+            ? ui.text(`实际命中：${hitTextParts.join("  ")}`, {
+                key: "smart-hits",
+                size: 11,
+                color: "text-faint",
+                noWrap: true,
+                truncate: true,
+                w: "full",
               })
             : null,
           state.smartRewritten.length

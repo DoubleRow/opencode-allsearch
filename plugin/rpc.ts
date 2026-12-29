@@ -118,6 +118,19 @@ export const SearchRpc = Rpc.define({
           query: { type: "string" },
           terms: { type: "array", items: { type: "string" } },
           rewritten: { type: "array", items: { type: "string" } },
+          hitTerms: { type: "array", items: { type: "string" } },
+          hitGroups: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                name: { type: "string" },
+                terms: { type: "array", items: { type: "string" } },
+              },
+              required: ["name", "terms"],
+              additionalProperties: false,
+            },
+          },
           candidates: { type: "integer" },
           modelUsed: smartModelUsed,
           degraded: { type: "boolean" },
@@ -129,6 +142,8 @@ export const SearchRpc = Rpc.define({
           "query",
           "terms",
           "rewritten",
+          "hitTerms",
+          "hitGroups",
           "candidates",
           "modelUsed",
           "degraded",
@@ -482,11 +497,20 @@ export interface SmartSearchItem extends SearchOutputItem {
   reason?: string;
 }
 
+export interface SmartHitGroup {
+  name: string;
+  terms: string[];
+}
+
 export interface SmartSearchOutput {
   mode: string;
   query: string;
   terms: string[];
   rewritten: string[];
+  /** 索引校验与正文确认后真正命中的检索词（含零命中拆分派生词）。 */
+  hitTerms: string[];
+  /** 实际贡献候选的分组及各自命中词。 */
+  hitGroups: SmartHitGroup[];
   candidates: number;
   modelUsed: SmartModelUsed;
   degraded: boolean;
