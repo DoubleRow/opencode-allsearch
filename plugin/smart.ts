@@ -121,6 +121,8 @@ export interface SmartCandidateResult {
 
 export interface SmartSearchDeps {
   resolveModel(requested: SmartModelRef | undefined): Promise<SmartModelUsed>;
+  /** 当前索引 revision；变化时缓存键失效，结果结束时 revision 已变则不再写缓存。 */
+  getRevision?: () => Promise<string>;
   generateText(
     model: SmartModelUsed,
     prompt: string,
@@ -796,7 +798,19 @@ export async function executeSmartSearch(
   }
 
   const modelKey = `${model.providerID}/${model.id}#${model.variant ?? ""}`;
+  const readRevision = async (): Promise<string> => {
+    if (!deps.getRevision) return "";
+    try {
+      return String(await deps.getRevision());
+    } catch (error) {
+      if (isAbortLike(error, signal)) throw new SmartSearchError("aborted", "请求已取消");
+      if (error instanceof SmartSearchError) throw error;
+      throw new SmartSearchError("index_error", errorMessageOf(error));
+    }
+  };
+  const revision = await readRevision();
   const resultKey = [
+    ...(deps.getRevision ? [revision] : []),
     modelKey,
     params.query,
     params.limit,
@@ -806,6 +820,18 @@ export async function executeSmartSearch(
   ].join("|");
   const cached = deps.resultCache.get(resultKey);
   if (cached) return cached;
+  const cacheIfCurrent = async (value: SmartSearchOutput): Promise<void> => {
+    if (!deps.getRevision) {
+      deps.resultCache.set(resultKey, value);
+      return;
+    }
+    try {
+      const latest = await readRevision();
+      if (latest === revision) deps.resultCache.set(resultKey, value);
+    } catch {
+      // 代次读取失败时宁可不缓存，避免写入陈旧/无代次结果。
+    }
+  };
 
   const localPlan = buildLocalPlan(params.query);
   if (params.offset >= SMART_MAX_RESULTS) {
@@ -820,7 +846,7 @@ export async function executeSmartSearch(
       reason: `结果最多返回 ${SMART_MAX_RESULTS} 条，offset 已超出范围`,
       items: [],
     };
-    deps.resultCache.set(resultKey, outOfRange);
+    await cacheIfCurrent(outOfRange);
     return outOfRange;
   }
 
@@ -872,7 +898,7 @@ export async function executeSmartSearch(
         ? `${reason}；本地索引没有命中这些关键词`
         : "本地索引没有命中这些关键词",
     };
-    if (!degraded) deps.resultCache.set(resultKey, emptyResult);
+    if (!degraded) await cacheIfCurrent(emptyResult);
     return emptyResult;
   }
 
@@ -921,7 +947,7 @@ export async function executeSmartSearch(
       degraded,
       reason: [reason, fineReason].filter(Boolean).join("；"),
     };
-    if (!degraded) deps.resultCache.set(resultKey, output);
+    if (!degraded) await cacheIfCurrent(output);
     return output;
   } catch (error) {
     if (isAbortLike(error, signal)) throw new SmartSearchError("aborted", "请求已取消");

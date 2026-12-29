@@ -394,11 +394,31 @@ export default Plugin.define({
             throw new SmartSearchError("index_error", messageOf(error));
           }
         };
+        const getRevision = async (signal?: AbortSignal): Promise<string> => {
+          try {
+            const result = await sidecar.call<{ revision?: unknown }>(
+              "revision",
+              {},
+              signal,
+              { timeoutMs: SMART_CANDIDATES_CALL_TIMEOUT_MS },
+            );
+            return String(result?.revision ?? "0");
+          } catch (error) {
+            if (isAbortedLike(error)) {
+              throw new SmartSearchError("aborted", messageOf(error));
+            }
+            if (isNotReady(error)) {
+              throw new SmartSearchError("not_ready", messageOf(error));
+            }
+            throw new SmartSearchError("index_error", messageOf(error));
+          }
+        };
         try {
           return await executeSmartSearch(
             params,
             {
               resolveModel: (requested) => resolveSmartModel(ctx, requested),
+              getRevision: () => getRevision(context.signal),
               generateText: (model, prompt, timeoutMs, signal) =>
                 generateSmartText(ctx, model, prompt, timeoutMs, signal),
               fetchCandidates: async (plan, searchParams, signal) =>

@@ -231,8 +231,11 @@ pnpm install      # 只有开发依赖；运行时依赖为 0
 old/new 字符串、快照 diff、模型元数据。
 
 旁路索引：`~/.local/share/opencode-allsearch/index.db`（权限 600，可删可重建）。按消息指纹增量
-同步，不写源库。插件在场时由宿主事件驱动（`session.execution.succeeded` / `session.idle` /
-会话增删，去抖 2s）补增量，搜索时只做源库指纹校验；CLI 无事件源，仍按 10s 间隔在查询前自动补同步。
+同步，不写源库；part 水位变化即使消息行指纹未动也会补抽相关消息。插件在场时由宿主事件驱动
+（`session.execution.succeeded` / `session.idle` / 会话增删，去抖 2s）补增量，搜索时只做源库指纹校验；
+CLI 无事件源，仍按 10s 间隔在查询前自动补同步。每次成功同步/重建递增 `meta.index_revision`，用于
+常驻 worker 元数据缓存与智能搜索结果缓存失效；同步、重建与摘要回填共用跨进程写锁（活 PID 不因超时被抢锁，
+释放核对 owner token），重建前读取旧摘要失败会中止并保留旧索引。
 
 > 更名说明：v1.4.0 将索引目录从 `opencode-oc-search` 迁到 `opencode-allsearch`。旧目录不再使用，
 > 可自行删除；新索引会在首次查询时自动重建。
@@ -312,7 +315,8 @@ node plugin/worker.mjs search 连接池 --limit 3
 ```
 bin/oc-allsearch          CLI 启动器（sh）
 bin/oc-allsearch.mjs      CLI 实现
-lib/                   抽取 / 索引 / 同步 / 检索 / 摘要核心
+lib/                   抽取 / 索引 / 同步 / 跨进程锁 / 检索 / 摘要核心
+lib/lock.mjs           同步/摘要写锁（存活 PID 不误判 stale、owner token 释放校验）
 plugin/index.ts        server 插件：RPC 注册、事件同步、智能搜索模型编排
 plugin/smart.ts        智能模糊检索纯逻辑（本地拆词、猜词/精筛提示词预算、JSON 校验、两次调用编排）
 plugin/gui/            Psychoscript Desktop GUI（plugin.toml + init.ts 控制器 + model.ts 纯逻辑 + types.ts + view-*.ts 渲染）

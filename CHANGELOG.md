@@ -10,6 +10,12 @@
 - **分组召回去重与延后读正文**：df 校验只做无序阈值计数，不再按时间/rank 排序或固定读取 2000 行；同一次分组召回共享词项缓存；各组先完成加权 RRF 融合，只为最终选中的候选读取正文并生成 excerpt。
 - **诊断统计**：worker 智能方法返回并记录 `queueWaitMs / execMs / termQueries / dfQueries / hydratedCandidates` 等统计，`OC_ALLSEARCH_VERBOSE=1` 输出到 stderr；公共 `smartSearch` 输出不变。
 - **测试**：新增真实 Sidecar 超时隔离/挂死看门狗、分组词项去重与最终候选 hydrate 回归，测试总数 179。
+- **抽取补齐**：工具 `state.output` 入库；`input.content` 不再全局排除，仅排除 `write.input.content`；part 行无正文时回退内联正文，part 有正文仍优先；补充工具输出、普通工具 content、part/inline 混合与去重回归。
+- **part-only 同步一致性**：part 水位变化但消息行指纹未变时，按 part 时间戳补抽相关消息；part 删除/数量减少保守重抽会话消息；完成写入后才提交新水位，避免正文永久漏索引。
+- **缓存代次**：成功增量同步/重建递增 `meta.index_revision`；`segment_meta` 内存缓存按 revision 重新加载，外部 CLI 增量无需重启 worker 即可被智能召回看到；智能结果缓存键加入 revision，结束时代次变化不写缓存，解决后台同步与在途搜索回写旧缓存。
+- **跨进程写协议**：新增 `lib/lock.mjs`，同步/重建、worker 摘要写入与 `scripts/backfill-summary.mjs` 共用锁；锁文件带 owner token，存活 PID 不再因超时被抢锁，释放不误删后来者；重建读取旧摘要失败时中止并保留旧索引，WAL/SHM 先改名退役再清理；sidecar 关停时对隔离同步子进程 SIGTERM→SIGKILL 并等待退出。
+- **测试**：新增同步锁、外部增量刷新、摘要锁串行、重建摘要失败保护、旧只读连接换代、回填换代重开、revision 缓存与抽取回归；测试总数 190。
+
 
 ## 1.5.0 — 2026-12-23
 

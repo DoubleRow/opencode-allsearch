@@ -189,6 +189,8 @@ test("纯 part 格式消息抽取正确，kind 映射与内联口径一致", () 
 
     const toolHit = search(env, "part工具").items.find((item) => item.kind === "tool");
     assert.ok(toolHit, "工具参数应可检索");
+    const outputHit = search(env, "part工具输出").items.find((item) => item.kind === "tool");
+    assert.ok(outputHit, "工具 output 应可检索");
   }));
 
 test("纯内联格式消息与旧实现输出逐字节一致（回归）", () =>
@@ -363,6 +365,38 @@ test("控制类 type 与 user 空文本不算 gap", () =>
     assert.equal(result.partPath, 0);
   }));
 
+test("part 删除后 count 减少会保守重抽并移除旧片段", () =>
+  withEnv(({ env }) => {
+    const db = openSource(env);
+    addSession(db, { id: "ses_a", title: "删除 part 会话" });
+    addMessage(db, {
+      id: "msg_del",
+      sessionId: "ses_a",
+      type: "assistant",
+      seq: 1,
+      data: emptyAssistantData(),
+    });
+    addPart(db, {
+      messageId: "msg_del",
+      sessionId: "ses_a",
+      ordinal: 0,
+      type: "text",
+      ts: 1000,
+      data: { type: "text", text: "将被删除的 part 正文" },
+    });
+    db.close();
+    sync(env);
+    assert.equal(search(env, "将被删除").items.length, 1);
+
+    const db2 = openSource(env);
+    db2.prepare("DELETE FROM session_part WHERE message_id = 'msg_del'").run();
+    db2.close();
+    const second = sync(env);
+    assert.equal(second.mode, "incremental");
+    assert.equal(second.updated, 1);
+    assert.equal(search(env, "将被删除").items.length, 0, "删除后的旧片段不得残留");
+  }));
+
 test("水位五元组：只变 part 行会话进入 L2，消息行推进后完成重抽", () =>
   withEnv(({ env }) => {
     const db = openSource(env);
@@ -386,8 +420,8 @@ test("水位五元组：只变 part 行会话进入 L2，消息行推进后完�
     db.close();
 
     sync(env);
-    // 只插 part 行、不动消息行：L1 五元组必须识别 part 维度变化（不 skip），
-    // 但消息行指纹未变，L2 不放行 → 不重抽。
+    // 只插 part 行、不动消息行：L1 五元组识别 part 维度变化，L2 保守重抽
+    // 该 part 时间戳对应的消息，绝不提交新水位却保留旧索引。
     const db2 = openSource(env);
     addPart(db2, {
       messageId: "msg_wm",
@@ -402,16 +436,12 @@ test("水位五元组：只变 part 行会话进入 L2，消息行推进后完�
     const second = sync(env);
     assert.equal(second.skipped, false, "part 水位变化应让会话进入 L2");
     assert.equal(second.mode, "incremental");
-    assert.equal(second.partPath, 0, "消息行指纹未变，L3 不重抽");
-    assert.equal(search(env, "水位会话的正文").items.length, 0);
+    assert.equal(second.partPath, 1, "part-only 更新应触发该消息重抽");
+    assert.equal(second.updated, 1);
+    assert.equal(search(env, "水位会话的正文").items.length, 1, "重抽后正文应立即可搜");
 
-    // 宿主随后推进消息行 time_updated → 完整链路重抽。
-    const db3 = openSource(env);
-    db3.prepare("UPDATE session_message SET time_updated = 5000 WHERE id = 'msg_wm'").run();
-    db3.close();
-
+    // 下一轮无新变化应走 L0，且不会重复重抽。
     const third = sync(env);
-    assert.equal(third.mode, "incremental");
-    assert.equal(third.partPath, 1, "消息行推进后应走 part 路径重抽");
-    assert.equal(search(env, "水位会话的正文").items.length, 1);
+    assert.equal(third.skipped, true);
+    assert.equal(third.changed, 0);
   }));

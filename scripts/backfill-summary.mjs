@@ -7,10 +7,11 @@
  */
 
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+import { acquireLock } from "../lib/lock.mjs";
 import {
   INDEX_PATH,
   getSummary,
@@ -29,6 +30,17 @@ const CALL_INTERVAL_MS = 500;
 const RETRY_DELAYS_MS = [2000, 5000];
 const CALL_TIMEOUT_MS = 120_000;
 const MAX_FIELD = 120;
+const LOCK_TIMEOUT_MS = 120_000;
+const LOCK_STALE_MS = 5 * 60_000;
+
+function indexIdentity() {
+  try {
+    const stat = statSync(INDEX_PATH);
+    return `${stat.dev}:${stat.ino}`;
+  } catch {
+    return null;
+  }
+}
 
 const USAGE = `用法:
   node scripts/backfill-summary.mjs [--force] [--model provider/model] [--limit N] [--dry-run]
@@ -238,15 +250,50 @@ async function main() {
   }
 
   let db;
+  let identity = null;
   try {
-    db = opts.dryRun
-      ? openIndex(INDEX_PATH, { create: false, readOnly: true })
-      : openIndex(INDEX_PATH);
+    if (opts.dryRun) {
+      db = openIndex(INDEX_PATH, { create: false, readOnly: true });
+    } else {
+      const lock = await acquireLock(`${INDEX_PATH}.lock`, {
+        timeoutMs: LOCK_TIMEOUT_MS,
+        staleMs: LOCK_STALE_MS,
+      });
+      try {
+        db = openIndex(INDEX_PATH);
+        identity = indexIdentity();
+      } finally {
+        lock.release();
+      }
+    }
   } catch (error) {
     process.stderr.write(
       `无法打开索引 ${INDEX_PATH}: ${error instanceof Error ? error.message : String(error)}\n`,
     );
     return 1;
+  }
+
+  // 写入与同步/重建共用同一把跨进程锁；若期间索引已换代，先重开新 inode 再写。
+  async function withIndexWrite(fn) {
+    const lock = await acquireLock(`${INDEX_PATH}.lock`, {
+      timeoutMs: LOCK_TIMEOUT_MS,
+      staleMs: LOCK_STALE_MS,
+    });
+    try {
+      const current = indexIdentity();
+      if (current && current !== identity) {
+        try {
+          db.close();
+        } catch {
+          // 旧句柄关闭失败不阻断新句柄。
+        }
+        db = openIndex(INDEX_PATH);
+        identity = current;
+      }
+      return await fn(db);
+    } finally {
+      lock.release();
+    }
   }
   const sessions = db
     .prepare("SELECT id, title, directory, time_updated FROM session ORDER BY time_updated DESC")
@@ -298,7 +345,7 @@ async function main() {
   }
 
   const selected = opts.limit ? candidates.slice(0, opts.limit) : candidates;
-  const skippedTotal = skippedMemory + skippedLlm + skippedHash;
+  let skippedTotal = skippedMemory + skippedLlm + skippedHash;
 
   if (opts.dryRun) {
     process.stdout.write(
@@ -320,16 +367,28 @@ async function main() {
     try {
       const prompt = buildPrompt(item);
       const result = await generate(service, model, prompt);
-      saveSummary(db, {
-        sessionId: item.sessionId,
-        source: "llm",
-        project: item.project,
-        doing: result.doing,
-        solved: result.solved,
-        model: item.modelKey,
-        sourceHash: item.hash,
-        updatedAt: Date.now(),
+      const saved = await withIndexWrite((target) => {
+        const exists = target
+          .prepare("SELECT 1 AS ok FROM session WHERE id = ?")
+          .get(item.sessionId);
+        if (!exists) return false;
+        saveSummary(target, {
+          sessionId: item.sessionId,
+          source: "llm",
+          project: item.project,
+          doing: result.doing,
+          solved: result.solved,
+          model: item.modelKey,
+          sourceHash: item.hash,
+          updatedAt: Date.now(),
+        });
+        return true;
       });
+      if (!saved) {
+        skippedTotal += 1;
+        process.stdout.write(`[${index + 1}/${selected.length}] ${item.sessionId} 跳过（会话已不存在）\n`);
+        continue;
+      }
       success += 1;
       process.stdout.write(
         `[${index + 1}/${selected.length}] ${item.sessionId} 完成\n`,
@@ -337,7 +396,13 @@ async function main() {
     } catch (error) {
       failed += 1;
       const message = error instanceof Error ? error.message : String(error);
-      setMeta(db, "last_error", `backfill ${item.sessionId}: ${message}`);
+      try {
+        await withIndexWrite((target) =>
+          setMeta(target, "last_error", `backfill ${item.sessionId}: ${message}`),
+        );
+      } catch {
+        // 索引不可写时保留原始失败信息到 stderr。
+      }
       process.stderr.write(`[${index + 1}/${selected.length}] ${item.sessionId} 失败: ${message}\n`);
     }
 

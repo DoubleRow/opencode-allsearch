@@ -9,21 +9,24 @@
  * 只读打开 opencode.db；只写 ~/.local/share/opencode-allsearch/index.db。
  */
 
-import { closeSync, existsSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, renameSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { spawn } from "node:child_process";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 
+import { acquireLock, releaseAllLocks } from "../lib/lock.mjs";
 import { extractSegmentsDual } from "../lib/extract.mjs";
 import {
   INDEX_PATH,
+  bumpIndexRevision,
   deleteIndexMessage,
   deleteIndexSession,
   emptyStatus,
   expandSmartCandidates,
   getIndexSession,
+  indexRevision,
   getMeta,
   getSessionMessageWatermarks,
   getSessionWatermarks,
@@ -87,77 +90,23 @@ const DEFER_BACKGROUND_SYNC =
   process.argv[2] === "--serve" || process.argv[2] === "serve";
 let backgroundSyncTimer = null;
 
-/** 进程内/跨进程同步单飞锁：避免 CLI、多宿主与后台隔离子进程同时写/换代索引。 */
-let heldSyncLock = null;
+/** 跨进程同步/摘要写锁：串行化增量同步、索引重建与 summary 写入。 */
 const SYNC_LOCK_TIMEOUT_MS = 120_000;
 const SYNC_LOCK_STALE_MS = 5 * 60_000;
 function syncLockPath() {
   return `${INDEX_PATH}.lock`;
 }
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-function pidAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
+async function withSyncLock(fn) {
+  const lock = await acquireLock(syncLockPath(), {
+    timeoutMs: SYNC_LOCK_TIMEOUT_MS,
+    staleMs: SYNC_LOCK_STALE_MS,
+  });
   try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error?.code === "EPERM";
+    return await fn();
+  } finally {
+    lock.release();
   }
 }
-function syncLockStale(path) {
-  try {
-    const raw = JSON.parse(readFileSync(path, "utf8"));
-    if (!pidAlive(Number(raw?.pid))) return true;
-  } catch {
-    // 内容损坏时看 mtime 兜底。
-  }
-  try {
-    return Date.now() - statSync(path).mtimeMs > SYNC_LOCK_STALE_MS;
-  } catch {
-    return false;
-  }
-}
-function releaseSyncLock() {
-  if (!heldSyncLock) return;
-  try {
-    rmSync(heldSyncLock, { force: true });
-  } catch {
-    // 清理失败留给陈旧锁检测。
-  }
-  heldSyncLock = null;
-}
-async function acquireSyncLock() {
-  const path = syncLockPath();
-  const started = Date.now();
-  while (true) {
-    try {
-      const fd = openSync(path, "wx", 0o600);
-      writeFileSync(fd, JSON.stringify({ pid: process.pid, at: Date.now() }));
-      closeSync(fd);
-      heldSyncLock = path;
-      return;
-    } catch (error) {
-      if (error?.code !== "EEXIST") {
-        throw new Error(`无法创建同步锁 ${path}: ${error instanceof Error ? error.message : String(error)}`);
-      }
-      if (syncLockStale(path)) {
-        try {
-          rmSync(path, { force: true });
-        } catch {
-          // 其他进程先清理了锁。
-        }
-        continue;
-      }
-      if (Date.now() - started > SYNC_LOCK_TIMEOUT_MS) {
-        throw new Error(`等待同步锁超时（${Math.round(SYNC_LOCK_TIMEOUT_MS / 1000)}s）: ${path}`);
-      }
-      await sleep(100);
-    }
-  }
-}
-process.on("exit", releaseSyncLock);
 
 function indexPathIdentity() {
   try {
@@ -525,14 +474,7 @@ let syncInFlight = null;
 export function sync() {
   if (isolatedSync) return isolatedSync;
   if (syncInFlight) return syncInFlight;
-  syncInFlight = (async () => {
-    await acquireSyncLock();
-    try {
-      return await runSync();
-    } finally {
-      releaseSyncLock();
-    }
-  })().finally(() => {
+  syncInFlight = withSyncLock(() => runSync()).finally(() => {
     syncInFlight = null;
   });
   return syncInFlight;
@@ -571,13 +513,41 @@ let isolatedSync = null;
 let isolatedChild = null;
 
 function stopIsolatedChild() {
-  if (!isolatedChild) return;
-  try {
-    isolatedChild.kill("SIGTERM");
-  } catch {
-    // 子进程可能已经退出。
-  }
+  const child = isolatedChild;
+  if (!child) return Promise.resolve();
   isolatedChild = null;
+  return new Promise((resolve) => {
+    let settled = false;
+    let killTimer = null;
+    let waitTimer = null;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (killTimer) clearTimeout(killTimer);
+      if (waitTimer) clearTimeout(waitTimer);
+      resolve();
+    };
+    child.once("close", finish);
+    child.once("error", finish);
+    try {
+      child.kill("SIGTERM");
+    } catch {
+      finish();
+      return;
+    }
+    // 隔离同步子进程可能正阻塞在 SQLite 调用里：宽限 500ms 后强杀，
+    // 最迟 1.2s 结束等待，确保父进程先于宿主侧看门狗退出。
+    killTimer = setTimeout(() => {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // 已退出。
+      }
+    }, 500);
+    killTimer.unref?.();
+    waitTimer = setTimeout(finish, 1200);
+    waitTimer.unref?.();
+  });
 }
 
 /** 在独立 node 子进程跑一轮增量同步，主 worker 保持即时响应检索/预览。 */
@@ -708,12 +678,16 @@ async function runSync() {
        FROM session_message WHERE session_id = ?`,
     );
     const changedMessages = [];
+    const changedMessageIds = new Set();
     const removedMessageIds = [];
     let addedCount = 0;
     let updatedCount = 0;
+    const changedSessionById = new Map(changedSessions.map((row) => [row.id, row]));
     for (const sessionId of touchedSessionIds) {
       const rows = listSessionMessages.all(sessionId);
       const old = getSessionMessageWatermarks(db, sessionId);
+      const oldSession = indexSessions.get(sessionId);
+      const newSession = changedSessionById.get(sessionId);
       const seen = new Set();
       for (const row of rows) {
         const id = String(row.id);
@@ -727,10 +701,45 @@ async function runSync() {
           prev.data_length !== (Number(row.data_length) || 0)
         ) {
           changedMessages.push(row);
+          changedMessageIds.add(id);
           if (prev) updatedCount += 1;
           else addedCount += 1;
         }
       }
+
+      // part 水位变化但消息行指纹未必变化：按 part 时间戳把相关消息补进重抽集合；
+      // 删除/异常无法定位时保守回退到该会话全部消息，且只有完成重抽后才提交新 part 水位。
+      if (oldSession && newSession) {
+        const partChanged =
+          oldSession.part_count !== newSession.part_count ||
+          oldSession.part_max_updated !== newSession.part_max_updated;
+        if (partChanged) {
+          const candidates = new Set();
+          if (newSession.part_count < oldSession.part_count) {
+            for (const row of rows) candidates.add(String(row.id));
+          } else if (hasPartTable(source)) {
+            const threshold = Number(oldSession.part_max_updated) || 0;
+            const affected = source
+              .prepare(
+                `SELECT DISTINCT message_id FROM session_part
+                 WHERE session_id = ? AND (time_updated > ? OR time_created > ?)`,
+              )
+              .all(sessionId, threshold, threshold);
+            for (const item of affected) candidates.add(String(item.message_id));
+          }
+          if (!candidates.size && newSession.part_count !== oldSession.part_count) {
+            for (const row of rows) candidates.add(String(row.id));
+          }
+          for (const row of rows) {
+            const id = String(row.id);
+            if (!candidates.has(id) || changedMessageIds.has(id)) continue;
+            changedMessages.push(row);
+            changedMessageIds.add(id);
+            updatedCount += 1;
+          }
+        }
+      }
+
       for (const id of old.keys()) {
         if (!seen.has(id)) removedMessageIds.push(id);
       }
@@ -808,16 +817,24 @@ async function runSync() {
     }
 
     const elapsedMs = Date.now() - startedAt;
-    setMeta(db, "last_sync_at", Date.now());
-    setMeta(db, "source_path", sourceState.path);
-    setMeta(db, "source_mtime", sourceState.mtime);
-    setMeta(db, "source_size", sourceState.size);
-    setMeta(db, "source_sig", sig);
-    setMeta(db, "last_sync_ms", elapsedMs);
-    setMeta(db, "last_sync_skipped", "0");
-    setMeta(db, "last_gap_count", String(gapSamples.length));
-    setMeta(db, "last_gap_samples", JSON.stringify(gapSamples.slice(0, GAP_SAMPLE_LIMIT)));
-    setMeta(db, "last_error", "");
+    db.exec("BEGIN");
+    try {
+      setMeta(db, "last_sync_at", Date.now());
+      setMeta(db, "source_path", sourceState.path);
+      setMeta(db, "source_mtime", sourceState.mtime);
+      setMeta(db, "source_size", sourceState.size);
+      setMeta(db, "source_sig", sig);
+      setMeta(db, "last_sync_ms", elapsedMs);
+      setMeta(db, "last_sync_skipped", "0");
+      setMeta(db, "last_gap_count", String(gapSamples.length));
+      setMeta(db, "last_gap_samples", JSON.stringify(gapSamples.slice(0, GAP_SAMPLE_LIMIT)));
+      setMeta(db, "last_error", "");
+      bumpIndexRevision(db);
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
     sigCache = { sig };
     countsCache = indexCounts(db);
     genCache = Number(getMeta(db, "gen")) || 0;
@@ -858,6 +875,7 @@ async function runSync() {
 async function rebuildIndex(source, sourceState, sig, startedAt, detail) {
   const db = getIndex();
   const prevGen = Number(getMeta(db, "gen")) || 0;
+  const prevRevision = indexRevision(db);
   const tempPath = `${INDEX_PATH}.new.${process.pid}.${Date.now()}`;
   removeFile(tempPath);
 
@@ -866,7 +884,8 @@ async function rebuildIndex(source, sourceState, sig, startedAt, detail) {
   const aggregates = readSessionAggregates(source);
   const oldSegmentIds = readSegmentIdMap(db);
   // 重建只重写会话/消息/片段，不能顺手丢掉已回填的 LLM/记忆摘要。
-  let oldSummaries = [];
+  // 读取失败必须中止重建，不能把 I/O/结构错误静默当作「没有摘要」。
+  let oldSummaries;
   try {
     oldSummaries = db
       .prepare(
@@ -874,8 +893,10 @@ async function rebuildIndex(source, sourceState, sig, startedAt, detail) {
          FROM summary`,
       )
       .all();
-  } catch {
-    oldSummaries = [];
+  } catch (error) {
+    throw new Error(
+      `重建读取旧摘要失败，旧索引保留：${error instanceof Error ? error.message : String(error)}`,
+    );
   }
   let fresh = null;
   let written = 0;
@@ -1024,6 +1045,7 @@ async function rebuildIndex(source, sourceState, sig, startedAt, detail) {
     setMeta(fresh, "last_gap_count", String(gapSamples.length));
     setMeta(fresh, "last_gap_samples", JSON.stringify(gapSamples.slice(0, GAP_SAMPLE_LIMIT)));
     setMeta(fresh, "last_error", "");
+    bumpIndexRevision(fresh, prevRevision + 1);
   } catch (error) {
     try {
       fresh?.close();
@@ -1041,17 +1063,46 @@ async function rebuildIndex(source, sourceState, sig, startedAt, detail) {
     // 关闭失败不阻断换代：Linux 上 rename 与句柄无关。
   }
   closeIndex();
+  // 旧 WAL/SHM 与旧索引 inode 绑定：先改名退役，避免新索引读取旧日志；
+  // 退役文件不占用新索引路径，其他仍持有旧 inode 的只读连接不受路径替换影响。
+  const retired = [];
+  const stamp = `${process.pid}.${Date.now()}`;
+  for (const suffix of ["-wal", "-shm"]) {
+    const sourcePath = `${INDEX_PATH}${suffix}`;
+    const retiredPath = `${INDEX_PATH}.retired-${stamp}${suffix}`;
+    try {
+      if (existsSync(sourcePath)) {
+        renameSync(sourcePath, retiredPath);
+        retired.push(retiredPath);
+      }
+    } catch {
+      // 旧附属文件不存在或已由其他连接清理。
+    }
+  }
   try {
     renameSync(tempPath, INDEX_PATH);
   } catch (error) {
     removeFile(tempPath);
+    // 换代失败：把刚退役的旧 WAL/SHM 还原，避免破坏旧索引。
+    for (const retiredPath of retired) {
+      const suffix = retiredPath.endsWith("-wal") ? "-wal" : "-shm";
+      try {
+        renameSync(retiredPath, `${INDEX_PATH}${suffix}`);
+      } catch {
+        // 还原失败时保留退役文件，交由上层显式错误处理。
+      }
+    }
     getIndex();
     const message = error instanceof Error ? error.message : String(error);
     throw new Error(`索引换代失败，旧索引保留：${message}`);
   }
-  // rename 成功后再清理旧索引 WAL/SHM（失败路径必须保留它们，不能提前删）。
-  removeFile(`${INDEX_PATH}-wal`);
-  removeFile(`${INDEX_PATH}-shm`);
+  for (const retiredPath of retired) {
+    try {
+      rmSync(retiredPath, { force: true });
+    } catch {
+      // 清理退役文件失败不影响新索引。
+    }
+  }
 
   const swapped = getIndex();
   sigCache = { sig };
@@ -1351,7 +1402,6 @@ function projectStats(db, project, fallbackUpdated) {
 
 async function doSummary(params = {}) {
   await ensureFresh();
-  const db = getIndex();
   const sessionId = String(params.sessionId ?? "").trim();
   if (!sessionId) {
     const error = new Error("sessionId 无效");
@@ -1359,61 +1409,73 @@ async function doSummary(params = {}) {
     throw error;
   }
 
-  const session = getIndexSession(db, sessionId);
-  if (!session) {
+  if (!getIndexSession(getIndex(), sessionId)) {
     const error = new Error(`会话不在索引中: ${sessionId}`);
     error.code = "not_found";
     throw error;
   }
 
-  const auto = autoSummary({
-    title: session.title,
-    directory: session.directory,
-    firstUser: segmentText(db, sessionId, "user", "ASC"),
-    lastAssistant: segmentText(db, sessionId, "assistant", "DESC"),
-    lastTool: segmentText(db, sessionId, "tool", "DESC"),
-  });
-
-  const stored = getSummary(db, sessionId);
+  // 记忆来自本地 HTTP，先在锁外拉取；随后在同步锁内读取并写摘要，
+  // 避免重建换代期间把自动摘要写进旧 inode 而丢失。
   const memories = await getMemoryMap();
-  const memory = memories.get(sessionId) ?? null;
-  const chosen = chooseSummary({
-    stored,
-    memory,
-    auto,
-    sessionUpdated: session.time_updated,
-  });
-
-  if (chosen.source === "auto") {
-    const changed =
-      !stored ||
-      stored.source !== "auto" ||
-      stored.project !== chosen.project ||
-      stored.doing !== chosen.doing ||
-      stored.solved !== chosen.solved ||
-      stored.updatedAt < (session.time_updated || 0);
-    if (changed) {
-      saveSummary(db, {
-        sessionId,
-        source: "auto",
-        project: chosen.project,
-        doing: chosen.doing,
-        solved: chosen.solved,
-        // 用会话真实时间兜底，本机时钟回拨不会让摘要停在旧状态。
-        updatedAt: Math.max(Number(session.time_updated) || 0, Date.now()),
-      });
+  return withSyncLock(async () => {
+    reconcileIndexIdentity();
+    const db = getIndex();
+    const session = getIndexSession(db, sessionId);
+    if (!session) {
+      const error = new Error(`会话不在索引中: ${sessionId}`);
+      error.code = "not_found";
+      throw error;
     }
-  }
 
-  const stats = projectStats(db, chosen.project, session.time_updated);
-  return {
-    source: chosen.source,
-    project: chosen.project,
-    doing: chosen.doing,
-    solved: chosen.solved,
-    sessionCount: stats.count,
-    lastActive: stats.lastActive,
-  };
+    const auto = autoSummary({
+      title: session.title,
+      directory: session.directory,
+      firstUser: segmentText(db, sessionId, "user", "ASC"),
+      lastAssistant: segmentText(db, sessionId, "assistant", "DESC"),
+      lastTool: segmentText(db, sessionId, "tool", "DESC"),
+    });
+
+    const stored = getSummary(db, sessionId);
+    const memory = memories.get(sessionId) ?? null;
+    const chosen = chooseSummary({
+      stored,
+      memory,
+      auto,
+      sessionUpdated: session.time_updated,
+    });
+
+    if (chosen.source === "auto") {
+      const changed =
+        !stored ||
+        stored.source !== "auto" ||
+        stored.project !== chosen.project ||
+        stored.doing !== chosen.doing ||
+        stored.solved !== chosen.solved ||
+        stored.updatedAt < (session.time_updated || 0);
+      if (changed) {
+        saveSummary(db, {
+          sessionId,
+          source: "auto",
+          project: chosen.project,
+          doing: chosen.doing,
+          solved: chosen.solved,
+          // 用会话真实时间兜底，本机时钟回拨不会让摘要停在旧状态。
+          updatedAt: Math.max(Number(session.time_updated) || 0, Date.now()),
+        });
+      }
+    }
+
+    const stats = projectStats(db, chosen.project, session.time_updated);
+    return {
+      source: chosen.source,
+      project: chosen.project,
+      doing: chosen.doing,
+      solved: chosen.solved,
+      sessionCount: stats.count,
+      lastActive: stats.lastActive,
+    };
+  });
 }
 
 // ---------- 单次 CLI ----------
@@ -1698,6 +1760,11 @@ async function handleRequest(request) {
   switch (method) {
     case "status":
       return status();
+    case "revision": {
+      if (!existsSync(INDEX_PATH)) return { revision: "0" };
+      reconcileIndexIdentity();
+      return { revision: String(indexRevision(getIndex())) };
+    }
     case "warm":
       return warmSearchCache(getIndex());
     case "sync":
@@ -1862,7 +1929,7 @@ async function serve() {
     backgroundSyncTimer = null;
   }
   // 关停时先终止并等待隔离同步子进程，避免孤儿进程继续写/换代索引。
-  if (isolatedChild) stopIsolatedChild();
+  if (isolatedChild) await stopIsolatedChild();
   if (isolatedSync) {
     await isolatedSync.catch(() => {});
   }
@@ -1907,17 +1974,23 @@ async function main() {
   }
 }
 
+let shuttingDown = false;
+async function shutdown() {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  try {
+    await stopIsolatedChild();
+  } finally {
+    releaseAllLocks();
+    closeIndex();
+    process.exit(0);
+  }
+}
 process.on("SIGTERM", () => {
-  stopIsolatedChild();
-  releaseSyncLock();
-  closeIndex();
-  process.exit(0);
+  void shutdown();
 });
 process.on("SIGINT", () => {
-  stopIsolatedChild();
-  releaseSyncLock();
-  closeIndex();
-  process.exit(0);
+  void shutdown();
 });
 
 main();

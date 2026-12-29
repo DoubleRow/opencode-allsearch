@@ -153,3 +153,12 @@ ALTER TABLE message ADD COLUMN seq              INTEGER NOT NULL DEFAULT 0;
    `video`）。判断「能否开始同步」要反向判断：`background` 非空即等待；遇到未知 kind 保守等待，
    不要枚举白名单。
 3. 需要 30 秒硬上限兜底：卡死的后台任务不能把索引更新无限期拖住。
+
+## 10. 一致性修订（2026-12-29）
+
+- **抽取补漏**：`lib/extract.mjs` 增加 `tool.state.output` 入库；`content` 只对 `write` 工具输入排除；`extractSegmentsDual` 在 part 行存在但无正文时回退内联 `message.data`，part 有正文时仍优先。
+- **part-only 水位**：`runSync` 的 L2 在会话 part 水位变化时，按 `session_part.time_updated/time_created > old.part_max_updated` 找出相关消息重抽；part 删除（数量减少）或数量变化且无法定位时保守重抽该会话消息；只有全部写成功后才提交新 part 水位。
+- **索引修订号**：`meta.index_revision` 每次成功增量/重建递增（不新增表、不改 schema），L0 skip 不递增；`getMetaCache` 每次校验 revision 并在变化时重读 `segment_meta`/`session`；worker 增加内部 RPC `revision`，`plugin/smart.ts` 把 revision 加入智能结果缓存键并在写缓存前复核代次，解决外部 CLI 增量、后台自主同步和多 location 缓存陈旧/竞态。
+- **写锁与换代**：新增 `lib/lock.mjs`（owner token + 活 PID 不按年龄 stale）；worker `sync`/`rebuild`、`doSummary` 与 `scripts/backfill-summary.mjs` 共用 `${INDEX_PATH}.lock`；回填写入前比对 inode，换代后重开新索引再写；`rebuildIndex` 读取旧摘要失败直接中止保留旧索引；旧 WAL/SHM 改为先改名退役、换主库后清理，并在失败时还原。
+- **进程生命周期**：worker 收到 SIGTERM/SIGINT 时对 isolated sync 子进程先 SIGTERM，500ms 后 SIGKILL，等待其退出后再释放锁并退出，避免孤儿进程继续写索引。
+- **测试**：`tests/sync-lock.test.mjs`、`tests/backfill-consistency.test.mjs` 及 stopgap/part-rows/sync-v3/extract/smart-search/smart-server-plugin 增补，覆盖锁误判/owner、外部增量刷新、摘要锁串行、重建失败保护、旧只读连接换代、回填换代重开与 revision 缓存。
