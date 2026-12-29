@@ -194,7 +194,7 @@ test("server 插件 smartSearch：默认模型回退、两调用编排、猜词�
     assert.equal(sidecarCall.params.maxChars, 200);
     assert.equal(sidecarCall.params.includeReasoning, true);
     assert.equal(sidecarCall.params.includeTools, true);
-    assert.equal(sidecarCall.options.timeoutMs, 10_000);
+    assert.equal(sidecarCall.options.timeoutMs, 30_000);
     const groups = sidecarCall.params.groups;
     assert.ok(Array.isArray(groups));
     assert.equal(groups[0].name, "base");
@@ -222,7 +222,7 @@ test("server 插件 smartSearch：默认模型回退、两调用编排、猜词�
     assert.ok(expandCall.params.terms.includes("索引"));
     assert.ok(expandCall.params.terms.includes("索引重建"));
     assert.equal(expandCall.params.maxChars, 1200);
-    assert.equal(expandCall.options.timeoutMs, 10_000);
+    assert.equal(expandCall.options.timeoutMs, 30_000);
 
     // 第二次同查询命中结果缓存：不再调用模型与 sidecar。
     const cached = await env.call({ query: "上次索引重建很慢怎么解决", limit: 10, includeReasoning: true });

@@ -115,6 +115,8 @@ export interface SmartCache<T> {
 export interface SmartCandidateResult {
   matched?: number;
   candidates?: unknown;
+  /** sidecar 内部诊断；不进入公共 smartSearch RPC 输出。 */
+  stats?: Record<string, number>;
 }
 
 export interface SmartSearchDeps {

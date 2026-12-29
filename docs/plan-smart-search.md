@@ -42,6 +42,10 @@
 5. **结果映射**
    - 复用现有 `SearchItem`（新增可选 `reason`）；`terms`（本地检索词）用于列表/详情高亮；`rewritten` 展示模型关键词改写；输出包含 `terms / rewritten / candidates / modelUsed / degraded / reason / items`。
    - 完整成功且未降级结果按 `模型+查询+limit+offset+过滤` 进入 5 分钟 TTL / 32 条 LRU 缓存；不单独缓存拆词/猜词结果。
+6. **sidecar 超时隔离与召回效率**
+   - `smartCandidates/smartExpand` 单请求超时 30 秒：超时只取消当前调用并通知 worker 跳过未开始任务，不再立即杀死整个共享 worker；仅当超时后宽限期仍无任何 stdout 输出时才由看门狗重启进程。
+   - 分组召回的 df 校验只无序取 `maxCommon + 1` 计数；同一次分组调用共享词项缓存；各组融合并选出最终候选后才统一读取正文。
+   - `worker --serve` 对智能方法附带 `stats.queueWaitMs/execMs`，`OC_ALLSEARCH_VERBOSE=1` 输出完整诊断；公共 `smartSearch` 输出保持不变。
 
 ## 错误与状态
 

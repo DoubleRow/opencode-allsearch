@@ -1163,6 +1163,7 @@ async function doSearch(params = {}) {
 async function doSmartCandidates(params = {}) {
   await ensureFresh({ force: params.forceSync === true });
   const db = getIndex();
+  const stats = {};
   const normalizeLanes = (rawLanes) =>
     Array.isArray(rawLanes)
       ? rawLanes
@@ -1224,8 +1225,10 @@ async function doSmartCandidates(params = {}) {
       until: Number(params.until) || undefined,
       includeReasoning: params.includeReasoning === true,
       includeTools: params.includeTools !== false,
+      stats,
     };
-    return smartGroupedCandidates(db, groups, options);
+    const result = smartGroupedCandidates(db, groups, options);
+    return { ...result, stats };
   }
   const terms = Array.isArray(params.terms)
     ? params.terms
@@ -1246,10 +1249,11 @@ async function doSmartCandidates(params = {}) {
     until: Number(params.until) || undefined,
     includeReasoning: params.includeReasoning === true,
     includeTools: params.includeTools !== false,
+    stats,
   };
   if (!Number.isFinite(options.fallbackReserve)) delete options.fallbackReserve;
   const result = smartCandidates(db, terms, options);
-  return result;
+  return { ...result, stats };
 }
 
 async function doSmartExpand(params = {}) {
@@ -1273,7 +1277,9 @@ async function doSmartExpand(params = {}) {
         .filter(Boolean)
     : [];
   const maxChars = Math.max(120, Math.min(Number(params.maxChars) || 900, 1200));
-  return expandSmartCandidates(db, items, terms, { maxChars });
+  const stats = {};
+  const result = expandSmartCandidates(db, items, terms, { maxChars, stats });
+  return { ...result, stats };
 }
 
 async function doStream(params = {}) {
@@ -1755,8 +1761,28 @@ async function serve() {
   let searchPumpRunning = false;
 
   async function runRequest(request) {
+    const startedAt = Date.now();
     try {
       const result = await handleRequest(request);
+      if (
+        result &&
+        typeof result === "object" &&
+        !Array.isArray(result) &&
+        (request?.method === "smartCandidates" || request?.method === "smartExpand")
+      ) {
+        const queuedAt = Number(request?.__queuedAt);
+        const stats = {
+          ...(result.stats && typeof result.stats === "object" ? result.stats : {}),
+          queueWaitMs: Number.isFinite(queuedAt) ? Math.max(0, startedAt - queuedAt) : 0,
+          execMs: Date.now() - startedAt,
+        };
+        result.stats = stats;
+        if (process.env.OC_ALLSEARCH_VERBOSE === "1") {
+          process.stderr.write(
+            `oc-allsearch ${request.method} 统计: ${JSON.stringify(stats)}\n`,
+          );
+        }
+      }
       writeRpcResult(request?.id ?? null, result);
     } catch (error) {
       writeRpcError(request?.id ?? null, error);
@@ -1817,6 +1843,7 @@ async function serve() {
       request?.method === "smartCandidates" ||
       request?.method === "smartExpand"
     ) {
+      request.__queuedAt = Date.now();
       searchQueue.push(request);
       void pumpSearchQueue();
     } else {

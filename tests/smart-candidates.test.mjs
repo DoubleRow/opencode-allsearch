@@ -364,6 +364,32 @@ test("smartGroupedCandidates：索引过滤 df=0/泛词 + 分组加权 RRF 召�
     assert.ok(result.candidates.every((item) => item.score > 0 && item.score < 1));
   }));
 
+test("smartGroupedCandidates：共享词项缓存、df 去重且只为最终候选读取正文", () =>
+  withIndex((db) => {
+    seed(db);
+    const stats = {};
+    const groups = [
+      { name: "base", terms: ["连接池"], weight: 2, base: true },
+      { name: "must_guess", terms: ["索引重建"], weight: 0.9 },
+      { name: "synonym_guess", terms: ["索引重建", "增量"], weight: 0.8 },
+    ];
+    const result = smartGroupedCandidates(db, groups, {
+      limit: 2,
+      groupCap: 24,
+      sessionCap: 4,
+      commonRatio: 0.02,
+      maxChars: 200,
+      stats,
+    });
+    assert.equal(result.candidates.length, 2);
+    assert.ok(result.candidates.every((item) => item.snippet.length > 0));
+    // 重复出现在 must/synonym 的「索引重建」只做一次 df 与一次正式召回。
+    assert.equal(stats.dfQueries, 2);
+    assert.equal(stats.termQueries, 3);
+    assert.equal(stats.hydratedCandidates, 2);
+    assert.equal(stats.snippetChars > 0, true);
+  }));
+
 test("smartGroupedCandidates：扩展词全被过滤时回退 base 召回，保持原顺序", () =>
   withIndex((db) => {
     seed(db);
@@ -463,6 +489,13 @@ test("worker --serve 分发 smartCandidates，队列与现有 search 互不破�
     assert.ok(smartReply.result.candidates.length > 0);
     assert.ok(smartReply.result.candidates.some((item) => item.sessionId === "ses_b"));
     assert.ok(smartReply.result.candidates.every((item) => item.snippet.length <= 120));
+    assert.ok(smartReply.result.stats.termQueries > 0);
+    assert.equal(
+      smartReply.result.stats.hydratedCandidates,
+      smartReply.result.candidates.length,
+    );
+    assert.equal(typeof smartReply.result.stats.queueWaitMs, "number");
+    assert.equal(typeof smartReply.result.stats.execMs, "number");
 
     const exactReply = replies.get(2);
     assert.equal(exactReply.ok, true, JSON.stringify(exactReply));

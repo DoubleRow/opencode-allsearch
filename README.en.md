@@ -85,6 +85,7 @@ exact words. Exact search, TUI, and CLI remain unchanged and zero-LLM by default
 - **Model selection**: plugin setting override (`smart-model` global store, persisted) > current
   composer model (`Composer.Model()`) > server default (`ctx.model.default()`). Reasoning variants
   are not inherited; the model is never silently switched.
+- **Recall efficiency & timeout isolation**: df validation uses an unordered threshold count; grouped recall shares term caches and hydrates only final fused candidates. A per-call sidecar timeout (30 s) cancels only that call; the shared worker restarts only if it emits no output during the grace period. With `OC_ALLSEARCH_VERBOSE=1`, sidecar reports `queueWaitMs/execMs/termQueries/dfQueries/hydratedCandidates`.
 - **Caching & failure semantics**: complete non-degraded successful results use a 5-minute TTL LRU
   cache (degraded results are not cached). Planner failure falls back to local terms and is labelled
   degraded; expand/fine failure/timeout/bad JSON → `degraded=true` with local candidates clearly
@@ -194,7 +195,7 @@ Package exports:
 | Model selection | Follows current composer model per request (no reasoning variant inheritance); Settings › Plugins can pin an override globally; otherwise server falls back to host default; never silently switches |
 | Degraded / errors | Planner failure falls back to local terms and is labelled; expand/fine failure shows a degraded local candidate list with explicit reason; model/index failures show explicit retryable errors; empty results state the reason |
 | Overlay geometry | Computed from available window width, max 720 px; repositions when the detail panel opens, closes, or is resized; reserves height for model bar/meta row in smart mode |
-| RPC timeouts | Exact/detail 35 s (sidecar 30 s cap reports the real cause first); `smartSearch` 130 s (20 s planner + 45 s fine + two 10 s local sidecar calls); closing the overlay drops late responses |
+| RPC timeouts | Exact/detail 35 s (sidecar 30 s cap reports the real cause first); `smartSearch` 130 s (20 s planner + 45 s fine + two 30 s local sidecar calls); closing the overlay drops late responses; a per-call sidecar timeout cancels only that call and restarts the worker only after the grace period with no output |
 
 ### Detail panel
 

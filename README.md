@@ -70,6 +70,7 @@ AllSearch 的设计核心是**让人保持在自己的操作流里**，而不是
      扩展片段，返回 ≤20 条结果与 ≤24 字理由；精筛 prompt ≤36,000 字符，单查询累计 ≤45,000 字符。
 - **模型选择**：插件设置固定覆盖（`smart-model` 全局 Store，重启保留）> 当前会话
   `Composer.Model()` > 服务端 `ctx.model.default()`；不继承 reasoning 档位，不静默换模型。
+- **本地召回效率与超时隔离**：索引校验只按阈值取无序计数、不排序；同一次分组召回共享词项缓存；各组先融合，最终候选才读取正文。`smartCandidates/smartExpand` 单请求超时（30s）只取消当前调用，不杀共享 worker；仅在宽限期内仍无输出时重启。`OC_ALLSEARCH_VERBOSE=1` 输出 `queueWaitMs/execMs/termQueries/dfQueries/hydratedCandidates`。
 - **缓存与失败语义**：完整成功且未降级结果使用 5 分钟 TTL LRU 缓存（不缓存降级结果）；
   猜词失败回退本地拆词并明确标注；精筛/扩段失败、超时或非法 JSON → `degraded=true` 返回本地候选
   并明确标注；模型不可用 → `model_unavailable`；索引未就绪/损坏 → `not_ready` / `index_error`；
@@ -170,7 +171,7 @@ pnpm install      # 只有开发依赖；运行时依赖为 0
 | 模型选择 | 默认每次请求跟随当前会话 composer 模型（不继承 reasoning 档位）；Settings › Plugins 可固定覆盖并持久化；否则服务端回退宿主默认模型；不静默换模型 |
 | 降级/失败 | 猜词失败回退本地拆词并标注「AI 猜词失败」；扩段/精筛失败显示明确降级原因与本地候选；模型/索引失败显式报错可重试；空结果说明原因 |
 | 浮层宽度 | 按窗口可用宽度计算，最宽 720px；详情栏展开/收起/拖宽时自动避让；智能模式为模型栏与元信息行预留高度 |
-| RPC 超时 | 精确/详情 35 秒（sidecar 30 秒先返回真实原因）；`smartSearch` 130 秒（猜词 20s + 精筛 45s + 本地召回/扩段 10s×2）；关闭浮层丢弃迟到响应 |
+| RPC 超时 | 精确/详情 35 秒（sidecar 30 秒先返回真实原因）；`smartSearch` 130 秒（猜词 20s + 精筛 45s + 本地召回/扩段各 30s）；关闭浮层丢弃迟到响应；单请求 sidecar 超时只取消当前调用，宽限期内仍无输出才重启 worker |
 
 ### 详情栏
 
