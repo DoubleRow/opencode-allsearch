@@ -4,6 +4,39 @@
 新增能力走 MINOR，破坏性变更走 MAJOR。每个正式版本发布时同步更新 `package.json` 与 `plugin/package.json`
 的 `version`，并把「未发布」段落切成带日期的版本标题。条目按 `新增 / 变更 / 修复 / 移除 / 性能 / 文档` 归类。
 
+## 未发布
+
+优化智能模糊检索的证据质量与边界行为：仍然单查询最多 2 次宿主模型调用、24 条 × 1200 字精读上限、猜词 2k / 精筛 36k / 累计 45k prompt 预算，不新增运行时依赖、不改索引 schema、不做本地向量推理。
+
+### 新增
+
+- **有界消息邻域扩段**：`expandSmartCandidates` 保留锚点片段，并附带同消息其他片段、前一条用户提问与后一条助手结论（带角色与时间），每条仍 ≤1200 字；相邻消息查询用 `substr` 限制读取长度，不读取整段会话。
+- **精读会话配额与排序**：`selectSmartFinalists` 按宽召回会话置信顺序分配名额（前 2 个会话各最多 4 条、随后 4 个会话各 2 条、其余 1 条），会话内按时间/角色排序；精筛 prompt 增加会话编号与分组说明。
+- **实际命中组/词输出**：sidecar 召回返回 `hitTerms` 与 `hitGroups`（只统计真正进入最终候选的分组与词，含零命中拆分派生词）；`smartSearch` RPC 输出新增 `hitTerms` / `hitGroups`，GUI 显示「实际命中」并将实际命中词纳入列表/详情高亮。
+- **分阶段指标**：`executeSmartSearch` 支持 `onStage` 回调输出 `broad / finalists / expanded / included / picks / plannerPromptChars / finePromptChars / degraded`；server 插件在 `OC_ALLSEARCH_VERBOSE=1` 时打印 `smartStage` 日志，便于复跑评测。
+
+### 变更
+
+- `lib/index-db.mjs`：`smartCandidates` 单组候选上限由 64 统一到 96；零命中拆分派生词参与兜底候选的 excerpt 定位、`matchedTerms` 与命中词输出。
+- `plugin/smart.ts`：新增请求级 `localDateString`，猜词与精筛共用请求开始时计算的本地日期；精筛解析移除 `segmentId` 序号别名；扩段失败保留降级原因并继续用短候选执行精筛；扩段调用会收到实际命中词（优先于计划词用于定位）。
+- `plugin/worker.mjs`：`smartExpand` 透传 `includeReasoning` / `includeTools` 过滤继续扩段上下文。
+
+### 修复
+
+- base-only / 单组召回路径不再在 64 条处截断，与分组路径统一 96 条。
+- 派生词命中不再因只用原始查询词定位而丢失 snippet 位置与高亮。
+- 扩段失败不再直接跳过第 2 次精筛；降级原因仍保留在结果说明中。
+- 模型若把 `segmentId` 当 1-based 序号返回会被拒绝，不再把片段 id 映射到错误候选。
+- 猜词与精筛的「当前日期」改为请求开始时计算的本地日期，避免 UTC 日界线导致两阶段不一致。
+
+### 测试
+
+- 新增/更新测试覆盖：邻域扩段（同消息片段、前用户提问、后助手结论、长度上限与顺序）、会话配额与会话内排序、base-only 96 上限、派生词 excerpt/高亮/命中词、实际命中组/词归一化与透传、扩段失败继续精筛（含精筛再失败合并原因）、`segmentId` 解析拒绝、请求级本地日期跨时区、分阶段指标回调；测试总数 **182**。
+
+### 文档
+
+- 中英 README、`docs/plan-smart-search.md` 同步新流程、RPC 输出字段、降级语义与 `OC_ALLSEARCH_VERBOSE=1` 指标。
+
 ## 1.5.0 — 2026-12-23
 
 智能模糊搜索从「本地拆词 → 模型粗筛/补搜 → 模型精筛」升级为「模型猜词（查询理解）→ 本地索引校验与分组加权 RRF 宽召回 → 本地扩段 → 模型精筛」，保持单查询最多 2 次宿主模型调用，并保留猜词失败回退本地拆词的显式降级语义。

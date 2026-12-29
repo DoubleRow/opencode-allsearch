@@ -38,11 +38,18 @@ export interface SmartModelInfo {
   variant?: string;
 }
 
+export interface SmartHitGroup {
+  name: string;
+  terms: string[];
+}
+
 export interface SmartSearchResult {
   mode: string;
   query: string;
   terms: string[];
   rewritten: string[];
+  hitTerms: string[];
+  hitGroups: SmartHitGroup[];
   candidates: number;
   modelUsed: SmartModelInfo;
   degraded: boolean;
@@ -186,8 +193,21 @@ export function effectiveSearchTerms(
   mode: SearchMode,
   smartTerms: readonly string[],
   query: string,
+  smartHitTerms: readonly string[] = [],
 ): string[] {
-  if (mode === "smart" && smartTerms.length) return [...smartTerms];
+  if (mode === "smart") {
+    const merged: string[] = [];
+    const seen = new Set<string>();
+    for (const term of [...smartTerms, ...smartHitTerms]) {
+      const value = String(term ?? "").trim();
+      if (!value) continue;
+      const key = value.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(value);
+    }
+    if (merged.length) return merged;
+  }
   return termsOf(query);
 }
 
@@ -277,8 +297,8 @@ export const PREVIEW_FILTER_ROW_H = 40;
 export const PREVIEW_FILTER_WRAP_H = 74;
 /** 智能模糊模式额外模型选择栏高度。 */
 export const PREVIEW_SMART_BAR_H = 34;
-/** 智能模糊结果元信息行（检索词/模型/降级原因）高度估算。 */
-export const PREVIEW_SMART_META_H = 64;
+/** 智能模糊结果元信息行（检索词/命中/模型/降级原因）高度估算。 */
+export const PREVIEW_SMART_META_H = 80;
 export const PREVIEW_FOOTER_H = 30;
 export const PREVIEW_DIVIDERS_H = 3;
 

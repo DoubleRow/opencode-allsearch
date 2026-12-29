@@ -5,7 +5,12 @@
  * 这里不调用模型，也不读取索引；模型调用与 sidecar 编排在 server 插件里。
  */
 
-import type { SmartModelRef, SmartModelUsed, SmartSearchOutput } from "./rpc.js";
+import type {
+  SmartHitGroup,
+  SmartModelRef,
+  SmartModelUsed,
+  SmartSearchOutput,
+} from "./rpc.js";
 
 /** 本地拆词上限：主 lane 8 词 + 备选 lane 最多 8 词。 */
 export const SMART_LOCAL_MAX_TERMS = 16;
@@ -30,6 +35,10 @@ export const SMART_DETAIL_CANDIDATE_LIMIT = 24;
 export const SMART_DETAIL_CANDIDATE_CHARS = 1200;
 /** 精筛最终返回的结果条数上限。 */
 export const SMART_MAX_RESULTS = 20;
+/** 精读名额按会话置信度分层：前 2 个会话最多 4 条、随后 4 个会话 2 条、其余 1 条。 */
+export const SMART_DETAIL_TIER1_SESSIONS = 2;
+export const SMART_DETAIL_TIER2_SESSIONS = 4;
+export const SMART_DETAIL_SESSION_CAP = 4;
 
 /** 分阶段提示词字符预算（含指令与候选片段）。 */
 export const SMART_PLANNER_PROMPT_BUDGET = 2_000;
@@ -114,7 +123,21 @@ export interface SmartCache<T> {
 
 export interface SmartCandidateResult {
   matched?: number;
+  terms?: unknown;
+  hitTerms?: unknown;
+  hitGroups?: unknown;
   candidates?: unknown;
+}
+
+export interface SmartStageMetrics {
+  broad: number;
+  finalists: number;
+  expanded: number;
+  included: number;
+  picks: number;
+  plannerPromptChars: number;
+  finePromptChars: number;
+  degraded: boolean;
 }
 
 export interface SmartSearchDeps {
@@ -130,14 +153,19 @@ export interface SmartSearchDeps {
     params: NormalizedSmartInput,
     signal?: AbortSignal,
   ): Promise<SmartCandidateResult>;
-  /** 可选：把入选候选扩为核心片段（≤1200 字）；不提供时沿用短片段。 */
+  /** 可选：把入选候选扩为有界消息邻域片段（≤1200 字）；不提供时沿用短片段。 */
   expandCandidates?(
     candidates: SmartCandidate[],
     plan: SmartPlan,
     params: NormalizedSmartInput,
     signal?: AbortSignal,
+    hitTerms?: string[],
   ): Promise<SmartCandidateResult>;
   resultCache: SmartCache<SmartSearchOutput>;
+  /** 可选：分阶段指标回调（broad → finalists → expanded → included → picks）。 */
+  onStage?: (metrics: SmartStageMetrics) => void;
+  /** 可选：请求开始时间（测试可注入固定/递增时间）；默认取当前时间一次。 */
+  now?: () => Date;
 }
 
 export interface SmartCandidate {
@@ -203,6 +231,14 @@ function collapse(text: unknown, maxChars: number): string {
   const value = String(text ?? "").replace(/\s+/g, " ").trim();
   if (value.length <= maxChars) return value;
   return `${value.slice(0, Math.max(0, maxChars - 1))}…`;
+}
+
+/** 请求级本地日期（YYYY-MM-DD），供猜词与精筛共用，避免跨 UTC 日界线错位。 */
+export function localDateString(date: Date = new Date()): string {
+  const value = date instanceof Date ? date : new Date(date);
+  const safe = Number.isNaN(value.getTime()) ? new Date() : value;
+  const pad = (part: number) => String(part).padStart(2, "0");
+  return `${safe.getFullYear()}-${pad(safe.getMonth() + 1)}-${pad(safe.getDate())}`;
 }
 
 /** 清洗模型给出的关键词：去空、去重、限长、限量。 */
@@ -417,7 +453,7 @@ export function extractJsonFromModelText(text: string): unknown {
 }
 
 /** 构造查询猜词提示词（第 1 次模型调用；只发送用户查询与当前日期）。 */
-export function buildPlannerPrompt(query: string, today = new Date().toISOString().slice(0, 10)): string {
+export function buildPlannerPrompt(query: string, today = localDateString()): string {
   const prompt = [
     "你是 OpenCode 历史会话检索的查询猜词助手，只输出候选检索词，不回答问题。",
     "只输出一个严格 JSON 对象，不要 Markdown、解释或代码块。",
@@ -528,7 +564,11 @@ export function buildPlannedSearchPlan(
   return { ...localPlan, groups, planner };
 }
 
-function candidatePrefix(candidate: SmartCandidate, index: number): string {
+function candidatePrefix(
+  candidate: SmartCandidate,
+  index: number,
+  sessionIndex?: number,
+): string {
   const title = collapse(candidate.title || "(无标题)", 28);
   const time = candidate.ts
     ? new Date(candidate.ts).toISOString().slice(0, 16).replace("T", " ")
@@ -537,20 +577,28 @@ function candidatePrefix(candidate: SmartCandidate, index: number): string {
     .split(/[\\/]+/)
     .filter(Boolean);
   const project = collapse(parts[parts.length - 1] || "未知项目", 24);
-  return `${index + 1}. [${candidate.kind}] ${time} 项目:${project} 标题:${title} `;
+  const sessionTag = sessionIndex ? ` 会话#${sessionIndex}` : "";
+  return `${index + 1}. [${candidate.kind}] ${time}${sessionTag} 项目:${project} 标题:${title} `;
 }
 
 function buildCandidateListPrompt(
   headerLines: readonly string[],
   candidates: readonly SmartCandidate[],
-  options: { budgetChars: number; maxCandidateChars: number; maxItems?: number },
+  options: {
+    budgetChars: number;
+    maxCandidateChars: number;
+    maxItems?: number;
+    sessionIndex?: ReadonlyMap<string, number>;
+  },
 ): { prompt: string; included: SmartCandidate[] } {
   const budget = Math.max(1200, options.budgetChars);
   const maxChars = Math.max(40, options.maxCandidateChars);
   const maxItems = Math.max(1, Math.min(options.maxItems ?? candidates.length, candidates.length || 1));
   const selected = candidates.slice(0, maxItems);
   const header = `${headerLines.join("\n")}\n候选片段：`;
-  const prefixes = selected.map((candidate, index) => candidatePrefix(candidate, index));
+  const prefixes = selected.map((candidate, index) =>
+    candidatePrefix(candidate, index, options.sessionIndex?.get(candidate.sessionId)),
+  );
   const prefixTotal = prefixes.reduce((sum, prefix) => sum + prefix.length, 0);
   const count = Math.max(1, selected.length);
   const remainingForBodies = budget - header.length - prefixTotal - count * 2;
@@ -598,6 +646,7 @@ export function buildRerankPrompt(
     maxCandidateChars?: number;
     maxCandidates?: number;
     planner?: SmartPlannerOutput;
+    today?: string;
   } = {},
 ): { prompt: string; included: SmartCandidate[] } {
   const maxResults = Math.max(
@@ -605,12 +654,18 @@ export function buildRerankPrompt(
     Math.min(Number(options.maxResults) || SMART_MAX_RESULTS, SMART_MAX_RESULTS),
   );
   const planner = options.planner;
+  const sessionIndex = new Map<string, number>();
+  for (const candidate of candidates) {
+    if (!candidate.sessionId || sessionIndex.has(candidate.sessionId)) continue;
+    sessionIndex.set(candidate.sessionId, sessionIndex.size + 1);
+  }
   const headerLines = [
     "你是历史会话检索结果精筛器，只判断候选片段与用户查询的相关性，不回答用户问题。",
     "只输出一个严格 JSON 对象，不要 Markdown、解释或代码块。",
     'JSON 结构：{"results":[{"id":1,"reason":"简短理由"}]}',
     `要求：只从给定候选编号中选择真正能回答或直接提供答案证据的片段，最多 ${maxResults} 条；按相关性从高到低排序；没有相关片段时 results 输出 []；reason 不超过 24 字。评分标准：直接给出问题所需事实/结论 > 给出关键线索/上下文但未直接回答 > 仅同主题；若用户有多个子问题，优先覆盖更多子问题且事实更具体的片段。`,
-    `当前日期：${new Date().toISOString().slice(0, 10)}`,
+    "候选片段已按会话分组并按时间/角色排列；同一会话的相邻片段请结合上下文判断。",
+    `当前日期：${options.today || localDateString()}`,
     `用户原始查询：${collapse(query, 600)}`,
     planner?.intent ? `检索意图：${collapse(planner.intent, 120)}` : "",
     planner?.mustGuess?.length ? `必须覆盖：${planner.mustGuess.join("、")}` : "",
@@ -638,6 +693,7 @@ export function buildRerankPrompt(
       options.maxCandidates ?? candidates.length,
       SMART_DETAIL_CANDIDATE_LIMIT,
     ),
+    sessionIndex,
   });
 }
 
@@ -670,7 +726,8 @@ export function parseRerankResponse(
     } else if (raw && typeof raw === "object") {
       const entry = raw as Record<string, unknown>;
       hadEntry = true;
-      rawIndex = entry.id ?? entry.index ?? entry.segmentId;
+      // 精筛编号只认 1-based 候选序号；segmentId 不是序号，不能当成 id 别名。
+      rawIndex = entry.id ?? entry.index;
       if (typeof entry.reason === "string") reason = collapse(entry.reason, 80);
     }
     const index = typeof rawIndex === "string" ? Number(rawIndex.trim()) : Number(rawIndex);
@@ -716,6 +773,144 @@ export function normalizeSmartCandidates(
     if (candidates.length >= cap) break;
   }
   return candidates;
+}
+
+/** 归一化 sidecar 返回的命中词/命中组，防止异常数据进入 RPC 输出。 */
+export function normalizeHitTerms(value: unknown, maxTerms = 48): string[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const terms: string[] = [];
+  for (const raw of value) {
+    if (typeof raw !== "string" && typeof raw !== "number") continue;
+    const term = collapse(raw, 64).trim();
+    if (!term) continue;
+    const key = term.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    terms.push(term);
+    if (terms.length >= maxTerms) break;
+  }
+  return terms;
+}
+
+export function normalizeHitGroups(
+  value: unknown,
+  maxGroups = 8,
+  maxTermsPerGroup = 32,
+): SmartHitGroup[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const groups: SmartHitGroup[] = [];
+  for (const raw of value) {
+    if (!raw || typeof raw !== "object") continue;
+    const record = raw as Record<string, unknown>;
+    const name = collapse(record.name, 32).trim();
+    if (!name) continue;
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const terms = normalizeHitTerms(record.terms, maxTermsPerGroup);
+    if (!terms.length) continue;
+    groups.push({ name, terms });
+    if (groups.length >= maxGroups) break;
+  }
+  return groups;
+}
+
+function smartRoleOrder(kind: string): number {
+  switch (kind) {
+    case "user":
+      return 0;
+    case "assistant":
+      return 1;
+    case "system":
+      return 2;
+    case "synthetic":
+      return 3;
+    case "compaction":
+      return 4;
+    case "tool":
+      return 5;
+    case "reasoning":
+      return 6;
+    default:
+      return 9;
+  }
+}
+
+/**
+ * 从宽召回候选里按会话置信度分配精读名额（前 2 个会话 4 条、随后 4 个会话 2 条、其余 1 条），
+ * 再按会话置信顺序、会话内按时间/角色排列，供精筛按会话上下文阅读。
+ */
+export function selectSmartFinalists(
+  candidates: readonly SmartCandidate[],
+  limit = SMART_DETAIL_CANDIDATE_LIMIT,
+): SmartCandidate[] {
+  const cap = Math.max(
+    1,
+    Math.min(
+      Number(limit) || SMART_DETAIL_CANDIDATE_LIMIT,
+      SMART_DETAIL_CANDIDATE_LIMIT,
+    ),
+  );
+  const sessions: { sessionId: string; items: SmartCandidate[] }[] = [];
+  const bySession = new Map<string, number>();
+  for (const candidate of candidates) {
+    const key = candidate.sessionId || `segment:${candidate.segmentId}`;
+    let index = bySession.get(key);
+    if (index === undefined) {
+      index = sessions.length;
+      bySession.set(key, index);
+      sessions.push({ sessionId: key, items: [] });
+    }
+    sessions[index].items.push(candidate);
+  }
+  if (!sessions.length) return [];
+
+  const chosen: SmartCandidate[][] = sessions.map(() => []);
+  let total = 0;
+  for (let index = 0; index < sessions.length && total < cap; index += 1) {
+    const quota =
+      index < SMART_DETAIL_TIER1_SESSIONS
+        ? SMART_DETAIL_SESSION_CAP
+        : index < SMART_DETAIL_TIER1_SESSIONS + SMART_DETAIL_TIER2_SESSIONS
+          ? 2
+          : 1;
+    const take = Math.min(quota, sessions[index].items.length);
+    for (let offset = 0; offset < take && total < cap; offset += 1) {
+      chosen[index].push(sessions[index].items[offset]);
+      total += 1;
+    }
+  }
+  // 会话数不多时用第二轮补满，但单个会话仍不超过宽召回上限。
+  if (total < cap) {
+    let progressed = true;
+    while (total < cap && progressed) {
+      progressed = false;
+      for (let index = 0; index < sessions.length && total < cap; index += 1) {
+        const items = sessions[index].items;
+        const count = chosen[index].length;
+        if (count < items.length && count < SMART_DETAIL_SESSION_CAP) {
+          chosen[index].push(items[count]);
+          total += 1;
+          progressed = true;
+        }
+      }
+    }
+  }
+  const ordered: SmartCandidate[] = [];
+  for (let index = 0; index < sessions.length; index += 1) {
+    const list = chosen[index];
+    if (!list.length) continue;
+    list.sort(
+      (a, b) =>
+        a.ts - b.ts ||
+        smartRoleOrder(a.kind) - smartRoleOrder(b.kind) ||
+        a.segmentId - b.segmentId,
+    );
+    ordered.push(...list);
+  }
+  return ordered.slice(0, cap);
 }
 
 function errorMessageOf(error: unknown): string {
@@ -775,6 +970,8 @@ export async function executeSmartSearch(
       query: "",
       terms: [],
       rewritten: [],
+      hitTerms: [],
+      hitGroups: [],
       candidates: 0,
       modelUsed: { providerID: "", id: "", name: "未调用模型" },
       degraded: false,
@@ -783,6 +980,8 @@ export async function executeSmartSearch(
     };
   }
   if (signal?.aborted) throw new SmartSearchError("aborted", "请求已取消");
+  // 请求开始时计算一次本地日期，猜词与精筛共用，避免跨请求/UTC 日界线不一致。
+  const today = localDateString(deps.now ? deps.now() : new Date());
 
   let model: SmartModelUsed;
   try {
@@ -812,6 +1011,8 @@ export async function executeSmartSearch(
       query: params.query,
       terms: localPlan.terms,
       rewritten: [],
+      hitTerms: [],
+      hitGroups: [],
       candidates: 0,
       modelUsed: model,
       degraded: false,
@@ -825,8 +1026,10 @@ export async function executeSmartSearch(
   let plan: SmartPlan = localPlan;
   let degraded = false;
   let reason = "";
+  let plannerPromptChars = 0;
   try {
-    const plannerPrompt = buildPlannerPrompt(params.query);
+    const plannerPrompt = buildPlannerPrompt(params.query, today);
+    plannerPromptChars = plannerPrompt.length;
     const raw = await deps.generateText(
       model,
       plannerPrompt,
@@ -851,17 +1054,26 @@ export async function executeSmartSearch(
   }
 
   const broad = normalizeSmartCandidates(workerResult?.candidates, SMART_CANDIDATE_LIMIT);
+  const hitTerms = normalizeHitTerms(workerResult?.hitTerms);
+  const hitGroups = normalizeHitGroups(workerResult?.hitGroups);
   const matched = Number(workerResult?.matched) || broad.length;
   const base: SmartSearchOutput = {
     mode: "smart",
     query: params.query,
     terms: localPlan.terms,
     rewritten: plan.planner?.altQueries ?? [],
+    hitTerms,
+    hitGroups,
     candidates: matched,
     modelUsed: model,
     degraded,
     reason,
     items: [],
+  };
+  const emitStage = (
+    stage: Omit<SmartStageMetrics, "plannerPromptChars">,
+  ): void => {
+    deps.onStage?.({ plannerPromptChars, ...stage });
   };
   if (!broad.length) {
     const emptyResult: SmartSearchOutput = {
@@ -870,17 +1082,32 @@ export async function executeSmartSearch(
         ? `${reason}；本地索引没有命中这些关键词`
         : "本地索引没有命中这些关键词",
     };
+    emitStage({
+      broad: 0,
+      finalists: 0,
+      expanded: 0,
+      included: 0,
+      picks: 0,
+      finePromptChars: 0,
+      degraded,
+    });
     if (!degraded) deps.resultCache.set(resultKey, emptyResult);
     return emptyResult;
   }
 
   const desired = Math.max(1, Math.min(params.limit + params.offset, SMART_MAX_RESULTS));
-  const finalists = broad.slice(0, SMART_DETAIL_CANDIDATE_LIMIT);
+  const finalists = selectSmartFinalists(broad, SMART_DETAIL_CANDIDATE_LIMIT);
 
   let expanded = finalists;
   if (deps.expandCandidates) {
     try {
-      const expandResult = await deps.expandCandidates(finalists, plan, params, signal);
+      const expandResult = await deps.expandCandidates(
+        finalists,
+        plan,
+        params,
+        signal,
+        hitTerms,
+      );
       const expandedCandidates = normalizeSmartCandidates(
         expandResult?.candidates,
         SMART_DETAIL_CANDIDATE_LIMIT,
@@ -888,13 +1115,9 @@ export async function executeSmartSearch(
       if (expandedCandidates.length) expanded = expandedCandidates;
     } catch (error) {
       if (isAbortLike(error, signal)) throw new SmartSearchError("aborted", "请求已取消");
-      const detail = `AI 精读扩段失败，以下为本地候选：${errorMessageOf(error)}`;
-      return {
-        ...base,
-        items: fallbackItems(finalists.length ? finalists : broad, params),
-        degraded: true,
-        reason: reason ? `${reason}；${detail}` : detail,
-      };
+      degraded = true;
+      const detail = `AI 精读扩段失败，已用短候选继续精筛：${errorMessageOf(error)}`;
+      reason = reason ? `${reason}；${detail}` : detail;
     }
   }
 
@@ -902,7 +1125,9 @@ export async function executeSmartSearch(
     maxResults: desired,
     budgetChars: SMART_FINE_PROMPT_BUDGET,
     planner: plan.planner,
+    today,
   });
+  const finePromptChars = finePrompt.length;
 
   try {
     const raw = await deps.generateText(model, finePrompt, SMART_FINE_TIMEOUT_MS, signal);
@@ -919,16 +1144,36 @@ export async function executeSmartSearch(
       degraded,
       reason: [reason, fineReason].filter(Boolean).join("；"),
     };
+    emitStage({
+      broad: broad.length,
+      finalists: finalists.length,
+      expanded: expanded.length,
+      included: included.length,
+      picks: picks.length,
+      finePromptChars,
+      degraded,
+    });
     if (!degraded) deps.resultCache.set(resultKey, output);
     return output;
   } catch (error) {
     if (isAbortLike(error, signal)) throw new SmartSearchError("aborted", "请求已取消");
+    degraded = true;
     const detail = `AI 精筛失败，以下为本地候选：${errorMessageOf(error)}`;
+    reason = reason ? `${reason}；${detail}` : detail;
+    emitStage({
+      broad: broad.length,
+      finalists: finalists.length,
+      expanded: expanded.length,
+      included: included.length,
+      picks: 0,
+      finePromptChars,
+      degraded,
+    });
     return {
       ...base,
       items: fallbackItems(expanded, params),
       degraded: true,
-      reason: reason ? `${reason}；${detail}` : detail,
+      reason,
     };
   }
 }

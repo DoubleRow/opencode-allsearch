@@ -309,6 +309,7 @@ test("smartCandidates 空词/非法入参安全返回空", () =>
     assert.deepEqual(smartCandidates(db, [], {}), {
       terms: [],
       matched: 0,
+      hitTerms: [],
       candidates: [],
     });
     const weird = smartCandidates(db, ["   ", null, 12], { limit: -1 });
@@ -360,6 +361,17 @@ test("smartGroupedCandidates：索引过滤 df=0/泛词 + 分组加权 RRF 召�
       result.candidates.some((item) => item.sessionId.startsWith("ses_noise_")),
       false,
     );
+    // 实际命中组/词只记录真正进入最终候选的分组与词。
+    assert.ok(result.hitTerms.includes("量子锚点"));
+    assert.ok(result.hitTerms.includes("连接池"));
+    assert.equal(result.hitTerms.includes("不存在词"), false);
+    assert.equal(result.hitTerms.includes("常见噪声"), false);
+    assert.deepEqual(
+      result.hitGroups.map((group) => group.name),
+      ["base", "must_guess"],
+    );
+    const mustHit = result.hitGroups.find((group) => group.name === "must_guess");
+    assert.ok(mustHit.terms.includes("量子锚点"));
     // 融合分数按 RRF 重算，不再使用旧 matched 累加分。
     assert.ok(result.candidates.every((item) => item.score > 0 && item.score < 1));
   }));
@@ -390,6 +402,152 @@ test("smartGroupedCandidates：扩展词全被过滤时回退 base 召回，保�
     assert.deepEqual(
       fallback.candidates.map((item) => item.segmentId),
       direct.candidates.map((item) => item.segmentId),
+    );
+  }));
+
+test("base-only 召回上限统一为 96 条（单组与分组路径）", () =>
+  withIndex((db) => {
+    for (let index = 0; index < 75; index += 1) {
+      addSession(db, `ses_quota_${index}`, `配额会话 ${index}`, 1000 + index);
+      addMessage(db, {
+        id: `msg_quota_${index}`,
+        sessionId: `ses_quota_${index}`,
+        time: 1000 + index,
+        segments: [{ kind: "assistant", text: `配额测试词 第 ${index} 条` }],
+      });
+    }
+    const direct = smartCandidates(db, ["配额测试词"], {
+      limit: 96,
+      maxPerSession: 4,
+      overflowMaxPerSession: 4,
+      maxChars: 120,
+    });
+    assert.equal(direct.candidates.length, 75);
+    assert.ok(direct.hitTerms.includes("配额测试词"));
+
+    const grouped = smartGroupedCandidates(
+      db,
+      [{ name: "base", terms: ["配额测试词"], weight: 2, base: true }],
+      { limit: 96, maxPerSession: 4, overflowMaxPerSession: 4, maxChars: 120 },
+    );
+    assert.equal(grouped.candidates.length, 75);
+    assert.deepEqual(grouped.hitGroups, [
+      { name: "base", terms: ["配额测试词"] },
+    ]);
+  }));
+
+test("零命中拆分派生词参与 excerpt 定位、高亮与命中词输出", () =>
+  withIndex((db) => {
+    addSession(db, "ses_derived", "派生词命中", 100);
+    addMessage(db, {
+      id: "msg_derived",
+      sessionId: "ses_derived",
+      time: 100,
+      segments: [
+        {
+          kind: "assistant",
+          text: "这是一段很长的前文说明，后来已撤销全部变更，目录恢复为空。",
+        },
+      ],
+    });
+    const result = smartCandidates(db, ["撤销集成"], { limit: 10, maxChars: 200 });
+    assert.equal(result.matched, 0);
+    assert.ok(result.candidates.length >= 1);
+    const item = result.candidates[0];
+    assert.match(item.snippet, /撤销/);
+    assert.equal(item.snippet.slice(item.matchStart, item.matchEnd), "撤销");
+    assert.ok(item.matchedTerms.includes("撤销"));
+    assert.deepEqual(result.hitTerms, ["撤销"]);
+    assert.equal(result.hitTerms.includes("撤销集成"), false);
+  }));
+
+test("expandSmartCandidates 做有界消息邻域扩段：同消息片段、前用户提问、后助手结论", () =>
+  withIndex((db) => {
+    addSession(db, "ses_hood", "邻域扩段", 1000);
+    addMessage(db, {
+      id: "msg_u1",
+      sessionId: "ses_hood",
+      type: "user",
+      time: 1000,
+      segments: [{ kind: "user", text: "更早的无关问题" }],
+    });
+    addMessage(db, {
+      id: "msg_u2",
+      sessionId: "ses_hood",
+      type: "user",
+      time: 2000,
+      segments: [{ kind: "user", text: "索引重建为什么慢？" }],
+    });
+    addMessage(db, {
+      id: "msg_a1",
+      sessionId: "ses_hood",
+      type: "assistant",
+      time: 3000,
+      segments: [
+        {
+          kind: "assistant",
+          text: `${"前文".repeat(80)}索引重建很慢，先检查磁盘占用${"后文".repeat(80)}`,
+        },
+        { kind: "assistant", text: "同消息补充：顺便清空缓存" },
+      ],
+    });
+    addMessage(db, {
+      id: "msg_a2",
+      sessionId: "ses_hood",
+      type: "assistant",
+      time: 4000,
+      segments: [{ kind: "assistant", text: "结论：改成增量同步后已恢复" }],
+    });
+    addMessage(db, {
+      id: "msg_a3",
+      sessionId: "ses_hood",
+      type: "assistant",
+      time: 5000,
+      segments: [{ kind: "assistant", text: "更晚的无关结论" }],
+    });
+    const anchorId = db
+      .prepare("SELECT id FROM segment WHERE message_id = 'msg_a1' ORDER BY ordinal, id LIMIT 1")
+      .get().id;
+
+    const expanded = expandSmartCandidates(
+      db,
+      [{ segmentId: anchorId }],
+      ["索引重建"],
+      { maxChars: 500 },
+    );
+    assert.equal(expanded.candidates.length, 1);
+    const item = expanded.candidates[0];
+    assert.equal(item.segmentId, Number(anchorId));
+    assert.ok(item.snippet.length <= 500);
+    assert.ok(item.snippet.includes("索引重建很慢"));
+    assert.ok(item.snippet.includes("索引重建为什么慢"));
+    assert.ok(item.snippet.includes("同消息补充"));
+    assert.ok(item.snippet.includes("结论：改成增量同步"));
+    assert.match(item.snippet, /\[用户/);
+    assert.match(item.snippet, /\[助手/);
+    assert.equal(item.snippet.includes("更早的无关问题"), false);
+    assert.equal(item.snippet.includes("更晚的无关结论"), false);
+    assert.equal(item.snippet.slice(item.matchStart, item.matchEnd), "索引重建");
+    const prevAt = item.snippet.indexOf("索引重建为什么慢");
+    const anchorAt = item.snippet.indexOf("索引重建很慢");
+    const siblingAt = item.snippet.indexOf("同消息补充");
+    const nextAt = item.snippet.indexOf("结论：改成增量同步");
+    assert.ok(prevAt < anchorAt && anchorAt < siblingAt && siblingAt < nextAt);
+
+    const tight = expandSmartCandidates(
+      db,
+      [anchorId],
+      ["索引重建"],
+      { maxChars: 180 },
+    );
+    assert.ok(tight.candidates[0].snippet.length <= 180);
+    assert.match(tight.candidates[0].snippet, /索引重建/);
+    assert.equal(
+      tight.candidates[0].snippet.slice(
+        tight.candidates[0].matchStart,
+        tight.candidates[0].matchEnd,
+      ),
+      "索引重建",
     );
   }));
 

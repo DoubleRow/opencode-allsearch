@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](#changelog--license)
 ![Version](https://img.shields.io/badge/version-1.5.0-blue)
 ![OpenCode](https://img.shields.io/badge/OpenCode-2.6.7-2f6fed)
-![Tests](https://img.shields.io/badge/tests-176%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-182%20passing-brightgreen)
 ![Runtime deps](https://img.shields.io/badge/runtime%20deps-0-lightgrey)
 
 > **Human-first all-session search for OpenCode.** Search every past conversation — prompts,
@@ -75,21 +75,31 @@ exact words. Exact search, TUI, and CLI remain unchanged and zero-LLM by default
      base duplicates, drop `df=0` and terms appearing in >2% of indexed segments), then recalls each
      group separately (`base` 2.0, `must_guess` 0.9, `synonym_guess` 0.8, `alt_queries` 0.65,
      `hypothetical` 0.45); each group contributes at most 24 rows, fused with weighted RRF (k=60)
-     into ≤96 short snippets (≤200 chars), then ≤4 per session after fusion. Optional type filters,
-     zero-hit term-splitting fallback. No schema change, no source writes.
-  4. **Local expansion** — `smartExpand` reads only the top 24 finalists and expands around the
-     densest-hit window to ≤1200-char snippets.
+     into ≤96 short snippets (≤200 chars; the single-group and grouped paths share the 96 cap), then
+     ≤4 per session after fusion. Optional type filters, zero-hit term-splitting fallback (derived
+     terms take part in excerpt location and highlighting), and actual hit groups/terms
+     (`hitGroups` / `hitTerms`) returned after index and text verification. No schema change, no
+     source writes.
+  4. **Session quotas + bounded neighborhood expansion** — detail slots are allocated by session
+     confidence (top 2 sessions up to 4 each, next 4 sessions 2 each, rest 1 each), sorted by
+     time/role inside each session; `smartExpand` keeps the anchor segment and adds other segments of
+     the same message, the previous user question, and the next assistant conclusion (with role and
+     time), still ≤24 rows × ≤1200 chars and never reading a whole session.
   5. **Fine rerank (2nd model call, timeout 45 s)** — sends the original query, guessed intent /
-     must-have terms / synonyms / rewrites and expanded snippets; returns ≤20 ranked results with
-     ≤24-char reasons. Fine prompt ≤36,000 chars; total ≤45,000 chars per query.
+     must-have terms / synonyms / rewrites and expanded snippets grouped by session tag; returns
+     ≤20 ranked results with ≤24-char reasons. Fine prompt ≤36,000 chars; total ≤45,000 chars per
+     query; rerank IDs accept only 1-based candidate indexes (not `segmentId`). The local date is
+     computed once at request start and shared by planner and fine rerank.
 - **Model selection**: plugin setting override (`smart-model` global store, persisted) > current
   composer model (`Composer.Model()`) > server default (`ctx.model.default()`). Reasoning variants
   are not inherited; the model is never silently switched.
 - **Caching & failure semantics**: complete non-degraded successful results use a 5-minute TTL LRU
   cache (degraded results are not cached). Planner failure falls back to local terms and is labelled
-  degraded; expand/fine failure/timeout/bad JSON → `degraded=true` with local candidates clearly
+  degraded; expansion failure/timeout keeps the reason and still continues to fine rerank with the
+  short candidates; fine failure/timeout/bad JSON → `degraded=true` with local candidates clearly
   labelled; model unavailable → `model_unavailable`; missing/broken index → `not_ready` /
-  `index_error`; legal empty results explain why.
+  `index_error`; legal empty results explain why. `OC_ALLSEARCH_VERBOSE=1` logs
+  broad → finalists → expanded → included → picks stage metrics.
 - **Privacy boundary**: never sends the full database or unbounded transcripts, never uses local
   vector inference or opencode-mem, never calls external services. Exact search remains offline.
 
@@ -190,9 +200,9 @@ Package exports:
 | `Esc` / click outside | Closes overlay without touching the right panel; the overlay backdrop yields to the detail panel so panel content stays clickable/scrollable |
 | Type filter | `ui.segmented`: All / Answer / Tool / Reasoning / Prompt; keeps query and jumps to first result; clears preview when filter has no hits |
 | Search mode | `ui.segmented`: Exact / Smart fuzzy, default Exact; exact mode keeps 120 ms debounce, `search` RPC, and results unchanged |
-| Smart fuzzy | Natural-language placeholder plus Search button; typing does not call the model — press Enter or click 搜索 to submit `smartSearch`; shows local terms, used model, and degradation/empty reason; compact model picker shares the `smart-model` store with plugin settings |
+| Smart fuzzy | Natural-language placeholder plus Search button; typing does not call the model — press Enter or click 搜索 to submit `smartSearch`; shows local terms, actual hit groups/terms, used model, and degradation/empty reason; actual hit terms (including split-derived terms) participate in list/detail highlighting; compact model picker shares the `smart-model` store with plugin settings |
 | Model selection | Follows current composer model per request (no reasoning variant inheritance); Settings › Plugins can pin an override globally; otherwise server falls back to host default; never silently switches |
-| Degraded / errors | Planner failure falls back to local terms and is labelled; expand/fine failure shows a degraded local candidate list with explicit reason; model/index failures show explicit retryable errors; empty results state the reason |
+| Degraded / errors | Planner failure falls back to local terms and is labelled; expansion failure keeps the reason and continues fine rerank with short candidates; fine failure shows a degraded local candidate list with explicit reason; model/index failures show explicit retryable errors; empty results state the reason |
 | Overlay geometry | Computed from available window width, max 720 px; repositions when the detail panel opens, closes, or is resized; reserves height for model bar/meta row in smart mode |
 | RPC timeouts | Exact/detail 35 s (sidecar 30 s cap reports the real cause first); `smartSearch` 130 s (20 s planner + 45 s fine + two 10 s local sidecar calls); closing the overlay drops late responses |
 
@@ -289,10 +299,11 @@ interface; GUI calls `Server.RpcAsync("opencode-allsearch", method, input)` and 
   snippetLimit`.
 - Smart `smartSearch`: two-call orchestration (planner + fine rerank) in `plugin/smart.ts` +
   `plugin/index.ts`; optional `model: { providerID, id, variant? }`; output `mode / query / terms /
-  rewritten / candidates / modelUsed / degraded / reason / items` (`rewritten` shows model query
-  rewrites); error types `model_unavailable / llm_failed / not_ready / index_error`. Sidecar
-  `smartCandidates` performs index validation, grouped weighted-RRF recall and returns ≤96
-  candidates; `smartExpand` expands finalists to ≤24 × ≤1200-char windows.
+  rewritten / hitTerms / hitGroups / candidates / modelUsed / degraded / reason / items`
+  (`rewritten` shows model query rewrites; `hitTerms` / `hitGroups` report actual hits); error types
+  `model_unavailable / llm_failed / not_ready / index_error`. Sidecar `smartCandidates` performs
+  index validation, grouped weighted-RRF recall, returns ≤96 candidates plus actual hit groups/terms;
+  `smartExpand` expands finalists to ≤24 × ≤1200-char bounded message-neighborhood windows.
 
 ---
 
@@ -337,7 +348,7 @@ Environment variables:
 | `OC_ALLSEARCH_INDEX` | Override index path |
 | `OC_ALLSEARCH_NODE` | Absolute node binary path |
 | `OC_ALLSEARCH_MEMORY_URL` | opencode-mem URL (default `http://127.0.0.1:4747`) |
-| `OC_ALLSEARCH_VERBOSE=1` | Print sync progress |
+| `OC_ALLSEARCH_VERBOSE=1` | Print sync progress and smart-search stage metrics |
 
 ---
 
@@ -365,7 +376,7 @@ docs/                     design notes, handoffs, implementation records
 pnpm lint            # oxlint (0 warnings baseline)
 pnpm typecheck       # tsc --noEmit (plugin root ts/tsx)
 pnpm typecheck:gui   # Psychoscript GUI typecheck (plugin/gui/tsconfig.json)
-pnpm test            # node --test, 176 tests
+pnpm test            # node --test, 182 tests
 npm pack --dry-run   # inspect the publishable npm package
 ```
 

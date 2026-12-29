@@ -1273,7 +1273,11 @@ async function doSmartExpand(params = {}) {
         .filter(Boolean)
     : [];
   const maxChars = Math.max(120, Math.min(Number(params.maxChars) || 900, 1200));
-  return expandSmartCandidates(db, items, terms, { maxChars });
+  return expandSmartCandidates(db, items, terms, {
+    maxChars,
+    includeReasoning: params.includeReasoning === true,
+    includeTools: params.includeTools !== false,
+  });
 }
 
 async function doStream(params = {}) {

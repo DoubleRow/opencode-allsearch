@@ -418,19 +418,32 @@ export default Plugin.define({
                   },
                   signal,
                 ),
-              expandCandidates: async (candidates, plan, _searchParams, signal) =>
-                callSmartSidecar(
+              expandCandidates: async (candidates, plan, searchParams, signal, hitTerms) => {
+                const terms = [
+                  ...new Set([...(hitTerms ?? []), ...planExcerptTerms(plan)]),
+                ].slice(0, 48);
+                return callSmartSidecar(
                   "smartExpand",
                   {
                     items: candidates.map((candidate) => ({
                       segmentId: candidate.segmentId,
                     })),
-                    terms: planExcerptTerms(plan),
+                    terms,
                     maxChars: SMART_DETAIL_CANDIDATE_CHARS,
+                    includeReasoning: searchParams.includeReasoning,
+                    includeTools: searchParams.includeTools,
                   },
                   signal,
-                ),
+                );
+              },
               resultCache,
+              onStage: (metrics) => {
+                if (process.env.OC_ALLSEARCH_VERBOSE === "1") {
+                  console.error(
+                    `[opencode-allsearch] smartStage ${JSON.stringify(metrics)}`,
+                  );
+                }
+              },
             },
             context.signal,
           );
