@@ -431,6 +431,45 @@ test("两次模型调用编排：猜词 + 分组召回 + 扩段 24 条 + 精筛�
   assert.deepEqual(second.terms, expectedTerms);
 });
 
+test("智能搜索缓存：索引 revision 变化失效，结束时代次变化不写缓存", async () => {
+  let generateCalls = 0;
+  const resultCache = cache();
+  const deps = {
+    async resolveModel() {
+      return { providerID: "p", id: "m", name: "M" };
+    },
+    async getRevision() {
+      return "1";
+    },
+    async generateText(_model, prompt) {
+      generateCalls += 1;
+      if (prompt.includes("查询猜词助手")) return PLANNER_JSON;
+      return '{"results":[{"id":1,"reason":"命中"}]}';
+    },
+    async fetchCandidates() {
+      return { matched: 1, candidates: [candidate(1)] };
+    },
+    resultCache,
+  };
+  const params = normalizeSmartSearchInput({ query: "连接池超时怎么解决", limit: 5 });
+  const first = await executeSmartSearch(params, deps);
+  assert.equal(generateCalls, 2);
+  const cached = await executeSmartSearch(params, deps);
+  assert.equal(cached, first);
+  assert.equal(generateCalls, 2, "同 revision 命中缓存");
+
+  let sequence = ["2", "3"];
+  deps.getRevision = async () => sequence.shift() ?? "3";
+  await executeSmartSearch(params, deps);
+  assert.equal(generateCalls, 4, "revision 2 未命中旧缓存");
+  await executeSmartSearch(params, deps);
+  assert.equal(generateCalls, 6, "结束时代次变为 3，revision 2 的结果不得写缓存");
+  deps.getRevision = async () => "3";
+  const cachedRev3 = await executeSmartSearch(params, deps);
+  assert.equal(generateCalls, 6, "revision 3 结果可正常缓存");
+  assert.equal(cachedRev3.mode, "smart");
+});
+
 test("猜词失败显式降级并回退本地拆词，仍可精筛；降级结果不缓存", async () => {
   const calls = [];
   const fetchPlans = [];

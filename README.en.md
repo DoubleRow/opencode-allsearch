@@ -262,10 +262,14 @@ Excluded: `data:` URIs (images/attachments base64, measured ~324 MB locally), `w
 `edit` old/new strings, snapshot diffs, model metadata.
 
 Sidecar index: `~/.local/share/opencode-allsearch/index.db` (mode 600, safe to delete and rebuild).
-Incremental sync by message fingerprint; never writes the source DB. While the plugin is active,
+Incremental sync by message fingerprint; never writes the source DB. A part-watermark change re-extracts
+the affected message even when the message-row fingerprint is unchanged. While the plugin is active,
 host events (`session.execution.succeeded` / `session.idle` / session add/remove, 2 s debounce)
 trigger incremental sync and search only checks the source fingerprint; the CLI has no event source
-and syncs before queries at a 10 s interval.
+and syncs before queries at a 10 s interval. Every successful sync/rebuild bumps `meta.index_revision`,
+invalidating worker metadata and smart-result caches across processes; sync, rebuild and summary backfill
+share one cross-process write lock (live PIDs are never considered stale by age; release checks the owner
+token), and a rebuild aborts while preserving the old index if reading stored summaries fails.
 
 > Renaming note: v1.4.0 moves the index path from `opencode-oc-search` to `opencode-allsearch`.
 > The old directory is no longer used and can be deleted; the new index is built automatically.
@@ -346,7 +350,8 @@ Environment variables:
 ```
 bin/oc-allsearch          CLI launcher (sh)
 bin/oc-allsearch.mjs      CLI implementation
-lib/                      extraction / index / sync / search / summary core
+lib/                      extraction / index / sync / cross-process lock / search / summary core
+lib/lock.mjs              sync/summary write lock (live PID never stale; owner-token release)
 plugin/index.ts           server plugin: RPC, event sync, smart-search orchestration
 plugin/smart.ts           smart fuzzy pure logic: local terms, planner/fine prompt budget, JSON validation, two-call pipeline
 plugin/gui/               Psychoscript Desktop GUI (plugin.toml + init.ts + model.ts + view-*.ts)

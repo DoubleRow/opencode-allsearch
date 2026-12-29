@@ -329,3 +329,41 @@ test("server 插件 smartSearch：无默认模型/未就绪/精筛失败降级�
     await env.cleanup();
   }
 });
+
+test("server 插件 smartSearch：索引 revision 变化使结果缓存失效", async () => {
+  let revision = "r1";
+  const env = await setupPlugin({
+    generate(input) {
+      return input.prompt.includes("查询猜词助手")
+        ? JSON.stringify({ intent: "缓存测试", must_guess: ["连接池"] })
+        : '{"results":[{"id":1,"reason":"命中"}]}';
+    },
+  });
+  env.state.handlers.set("revision", async () => ({ revision }));
+  try {
+    const input = { query: "索引缓存 revision 测试", limit: 10 };
+    const first = await env.call(input);
+    assert.equal(first.degraded, false);
+    assert.equal(env.generateCalls.length, 2);
+    assert.equal(
+      env.state.calls.filter((call) => call.method === "revision").length,
+      2,
+      "首次查询开始与结束各读一次 revision",
+    );
+
+    const cached = await env.call(input);
+    assert.deepEqual(cached, first);
+    assert.equal(env.generateCalls.length, 2, "同 revision 命中结果缓存");
+    assert.equal(
+      env.state.calls.filter((call) => call.method === "revision").length,
+      3,
+    );
+
+    revision = "r2";
+    const fresh = await env.call(input);
+    assert.equal(fresh.degraded, false);
+    assert.equal(env.generateCalls.length, 4, "revision 变化后必须重新查询");
+  } finally {
+    await env.cleanup();
+  }
+});
